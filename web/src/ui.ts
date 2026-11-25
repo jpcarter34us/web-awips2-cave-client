@@ -1,0 +1,44 @@
+export type Item = null | { label: string; sub?: Item[] | (() => Item[]); run?: () => void; key?: string; on?: () => boolean; off?: boolean };
+export function h<K extends keyof HTMLElementTagNameMap>(tag: K, props: Record<string, any> = {}, ...kids: (Node | string | null)[]): HTMLElementTagNameMap[K] {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) if (k === 'class') e.className = v; else if (k.startsWith('on')) (e as any)[k] = v; else if (k in e) (e as any)[k] = v; else e.setAttribute(k, v);
+  e.append(...kids.filter(k => k !== null) as Node[]); return e;
+}
+let open: HTMLElement[] = [];
+export function closeMenus(from = 0) { open.splice(from).forEach(m => m.remove()); if (!from) document.querySelectorAll('.mb.open').forEach(x => x.classList.remove('open')); }
+addEventListener('pointerdown', e => { if (!(e.target as HTMLElement).closest('.menu,.mb')) closeMenus(); }, true);
+addEventListener('keydown', e => { if (e.key === 'Escape') closeMenus(); });
+export function menu(items: Item[], x: number, y: number, depth = 0) {
+  closeMenus(depth); const m = h('div', { class: 'menu', role: 'menu' });
+  for (const it of items) {
+    if (!it) { m.append(h('hr')); continue; }
+    const b = h('button', { class: 'mi' + (it.sub ? ' sub' : ''), role: 'menuitem', disabled: !!it.off }, h('span', { class: 'chk' }, it.on?.() ? '✓' : ''), h('span', { class: 'ml' }, it.label), h('span', { class: 'mk' }, it.sub ? '▸' : it.key ?? ''));
+    const sub = () => { if (it.sub) { const r = b.getBoundingClientRect(); menu(typeof it.sub === 'function' ? it.sub() : it.sub, r.right - 2, r.top - 5, depth + 1); const c = open[depth + 1]; if (c && c.offsetLeft < r.right - 10) c.style.left = Math.max(0, r.left - c.offsetWidth + 2) + 'px'; } else closeMenus(depth + 1); };
+    b.onpointerenter = sub; b.onclick = () => { if (it.sub) sub(); else { closeMenus(); it.run?.(); } }; m.append(b);
+  }
+  document.body.append(m); open[depth] = m;
+  m.style.left = Math.max(0, Math.min(x, innerWidth - m.offsetWidth - 4)) + 'px'; m.style.top = Math.max(0, Math.min(y, innerHeight - m.offsetHeight - 4)) + 'px';
+}
+let z = 50;
+export interface Win { el: HTMLElement; body: HTMLElement; close(): void; title(t: string): void }
+const wins = new Map<string, Win>();
+/** Movable, resizable dialog; opening the same id again focuses it. */
+export function win(id: string, title: string, w: number, hgt: number, onClose?: () => void): { win: Win; fresh: boolean } {
+  const old = wins.get(id); if (old) { old.el.style.zIndex = String(++z); return { win: old, fresh: false }; }
+  const body = h('div', { class: 'wbody' }), tt = h('span', {}, title), bar = h('div', { class: 'wbar' }, tt, h('button', { class: 'wx', title: 'Close', onclick: () => o.close() }, '✕'));
+  const el = h('div', { class: 'win', role: 'dialog', 'aria-label': title }, bar, body), n = wins.size;
+  w = Math.min(w, innerWidth - 16); hgt = Math.min(hgt, innerHeight - 70);
+  Object.assign(el.style, { width: w + 'px', height: hgt + 'px', left: Math.max(8, Math.min(innerWidth - w - 8, innerWidth * .5 - w / 2 + n * 24)) + 'px', top: Math.max(60, Math.min(innerHeight - hgt - 30, 90 + n * 24)) + 'px', zIndex: String(++z) });
+  el.addEventListener('pointerdown', () => { el.style.zIndex = String(++z); });
+  bar.onpointerdown = e => {
+    if ((e.target as HTMLElement).tagName === 'BUTTON') return; bar.setPointerCapture(e.pointerId); const ox = e.clientX - el.offsetLeft, oy = e.clientY - el.offsetTop;
+    bar.onpointermove = m => { el.style.left = Math.max(-w + 80, Math.min(innerWidth - 60, m.clientX - ox)) + 'px'; el.style.top = Math.max(0, Math.min(innerHeight - 30, m.clientY - oy)) + 'px'; }; bar.onpointerup = () => { bar.onpointermove = null; };
+  };
+  const o: Win = { el, body, close() { el.remove(); wins.delete(id); onClose?.(); }, title(t) { tt.textContent = t; } };
+  document.body.append(el); wins.set(id, o); return { win: o, fresh: true };
+}
+export function field(label: string, c: HTMLElement) { return h('label', { class: 'field' }, h('span', {}, label), c); }
+export function select(opts: string[] | [string, string][], val: string, on: (v: string) => void) {
+  const s = h('select', { onchange: () => on(s.value) }, ...opts.map(o => { const [v, t] = Array.isArray(o) ? o : [o, o]; return h('option', { value: v, selected: v === val }, t); })); return s;
+}
+export function range(min: number, max: number, step: number, val: number, on: (v: number) => void) { const r = h('input', { type: 'range', min: String(min), max: String(max), step: String(step), oninput: () => on(+r.value) }); r.value = String(val); return r; }

@@ -1,0 +1,403 @@
+"""Datatype-specific decoding: radar records, obs, warnings, soundings, maps."""
+import json, math, struct, time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+import numpy as np
+from shapely.geometry import box
+import edex
+
+now = lambda: int(time.time() * 1000)
+
+
+# ---------------------------------------------------------------- radar
+def radar_sites(cache):
+    """EDEX's radar_spatial factory errors server-side, so site positions come
+    from a bundled list, limited to the radars this EDEX actually carries."""
+    pos = {x["id"][-3:]: x for x in json.loads((Path(__file__).parent / "nexrad_sites.json").read_text())}
+    out = []
+    for i in edex.locations("radar"):
+        x = pos.get(i[-3:])
+        if x and (i[0] in "kpr" or i == "tjua"):
+            out.append({**x, "id": i})
+    return out
+
+
+def _halffloat(v):  # NEXRAD ICD 16-bit float used by digital VIL
+    v &= 0xFFFF
+    s, e, f = v >> 15, (v >> 10) & 31, v & 1023
+    x = (2 ** (e - 16)) * (1 + f / 1024) if e else 2 * f / 1024
+    return -x if s else x
+
+
+def pack_radar(rec, icao, code, pack):
+    parts = {h.getName(): h for h in rec.getHdf5Data()}
+    if "Data" not in parts:
+        raise KeyError("record has no image data")
+    d = parts["Data"]
+    data = np.asarray(d.retrieveDataObject()).astype(np.int8).view(np.uint8)
+    sizes = [int(x) for x in d.getSizes()]
+    th = [int(x) & 0xFFFF for x in parts["Thresholds"].retrieveDataObject()]
+    sgn = lambda v: v - 65536 if v > 32767 else v
+    f32 = lambda i: struct.unpack(">f", struct.pack(">HH", th[i], th[i + 1]))[0]
+    lut = None   # level -> physical value for non-linear products
+    scale, offset, first = 0.5, -33.0, 2
+    if code in (159, 161, 163, 167, 168, 170, 172, 173, 174, 175, 176):  # float scale/offset
+        s, o = f32(0), f32(2)
+        scale, offset, first = 1 / (s or 1), -o / (s or 1), 2 if code in (159, 161, 163) else 1
+    elif code == 134:
+        ls, lo, start, gs, go = _halffloat(th[0]), _halffloat(th[1]), th[2], _halffloat(th[3]), _halffloat(th[4])
+        lut = [None, None] + [((i - lo) / ls if i < start else math.exp((i - go) / gs)) for i in range(2, 256)]
+    elif code == 135:
+        lut = [None, None] + [(i & 127) / 1 - 2 for i in range(2, 256)]
+    elif code in (165, 177):
+        scale, offset, first = 1.0, 0.0, 10
+    elif code in (153, 154, 94, 99, 32, 155, 182, 195, 180):  # tenths
+        mn, inc = sgn(th[0]) / 10, sgn(th[1]) / 10
+        scale, offset, first = inc, mn - 2 * inc, 2
+    else:  # 16-level products: threshold table
+        lut = []
+        for v in th:
+            x = (v & 255) * (0.1 if v & 0x1000 else 0.05 if v & 0x2000 else 1)
+            lut.append(None if v & 0x8000 else (-x if v & 0x0100 else x))
+    ms_to_kt = code in (154, 99, 182)
+    k = 1.94384 if ms_to_kt else 1
+    unit = {153: "dBZ", 94: "dBZ", 195: "dBZ", 32: "dBZ", 37: "dBZ", 154: "kt", 99: "kt", 56: "kt", 159: "dB",
+            163: "deg/km", 134: "kg/m2", 135: "kft", 155: "m/s", 170: "in", 172: "in"}.get(code, "")
+    if code in (170, 172, 173):   # hundredths of an inch
+        scale, offset = scale / 100, offset / 100
+    h = {"kind": "radar", "icao": icao, "code": code, "lat": float(rec.getLatitude()), "lon": float(rec.getLongitude()),
+         "elev": float(rec.getTrueElevationAngle()), "vcp": int(rec.getVolumeCoveragePattern()),
+         "scale": scale * k, "offset": offset * k, "first": first, "lut": lut, "unit": unit}
+    if "Angles" in parts:
+        ang = np.asarray(parts["Angles"].retrieveDataObject(), dtype="<f4")
+        nr, ng = sizes if sizes[0] == ang.size else sizes[::-1]
+        gate = {153: 250, 154: 250, 155: 250, 159: 250, 161: 250, 163: 250, 165: 250, 177: 250, 176: 250, 170: 250,
+                172: 250, 173: 250, 94: 1000, 99: 250, 32: 1000, 56: 1000, 134: 1000, 135: 1000}.get(code, 1000)
+        h.update(mode="radial", nr=int(nr), ng=int(ng), gate=gate)
+        return pack(h, ang, data)
+    n = sizes[0]
+    h.update(mode="raster", nr=sizes[0], ng=sizes[1], gate=1000 if n > 300 else 4000)
+    return pack(h, data)
+
+
+# ---------------------------------------------------------------- surface obs
+def _num(x, p):
+    try:
+        v = x.getNumber(p)
+        return None if v is None or v <= -9998 or not math.isfinite(v) else round(float(v), 2)
+    except Exception:
+        return None
+
+
+def obs(t):
+    ps = ("stationName", "timeObs", "temperature", "dewpoint", "windDir", "windSpeed", "windGust", "seaLevelPress",
+          "visibility", "rawMETAR")
+    r = edex.request("obs", params=ps, env=box(-170, 5, -50, 72))
+    best = {}
+    for x in edex.dal().getGeometryData(r, edex.timerange(t - 70 * 60000, t + 1000)):
+        p = x.getGeometry()
+        if p is None or "temperature" not in x.getParameters():
+            continue
+        s, tm = str(x.getString("stationName")), int(x.getNumber("timeObs"))
+        if s in best and best[s]["t"] >= tm:
+            continue
+        slp = _num(x, "seaLevelPress")
+        best[s] = {"id": s, "t": tm, "lon": round(p.x, 3), "lat": round(p.y, 3), "temp": _num(x, "temperature"),
+                   "dew": _num(x, "dewpoint"), "wd": _num(x, "windDir"), "ws": _num(x, "windSpeed"),
+                   "wg": _num(x, "windGust"), "slp": slp and slp / 100, "vis": _num(x, "visibility"),
+                   "raw": str(x.getString("rawMETAR")).strip() if "rawMETAR" in x.getParameters() else ""}
+    return list(best.values())
+
+
+# ---------------------------------------------------------------- warnings
+WP = ("phensig", "act", "etn", "issuetime", "starttime", "endtime", "xxxid", "vtecstr", "ugczones")
+
+
+_wrec, _wtime = {}, {}   # DataTime string -> records / fetch time
+
+
+def _fetch_warn(ts):
+    try:
+        got = {str(t): [] for t in ts}
+        for x in edex.dal().getGeometryData(edex.request("warning", params=WP), ts):
+            s = lambda p: str(x.getString(p)) if p in x.getParameters() else ""
+            g = x.getGeometry()
+            try:
+                issue, st, en = (int(float(s(p))) for p in ("issuetime", "starttime", "endtime"))
+            except ValueError:
+                continue
+            got.setdefault(str(x.getDataTime()), []).append(
+                {"office": s("xxxid"), "phensig": s("phensig"), "etn": s("etn"), "act": s("act"), "issue": issue, "start": st,
+                 "end": en, "ref": edex.ref_ms(x.getDataTime()), "vtec": s("vtecstr"), "ugc": s("ugczones"),
+                 "rings": rings(g.simplify(0.01) if g is not None and g.geom_type == "MultiPolygon" else g)})
+        return got
+    except Exception:
+        edex.reset()
+        return {}     # retried on the next refresh
+
+
+def refresh_warnings(progress=lambda: None):
+    n = now()
+    ts = edex.dal().getAvailableTimes(edex.request("warning", params=("phensig",)), False)
+    pick = {str(t): t for t in ts if int(t.getValidPeriod().getEndInMillis()) > n - 600000}
+    # Re-read times whose segments may still be arriving.
+    def stale(k, t):
+        age = n - _wtime.get(k, 0)
+        ref = edex.ref_ms(t)
+        return k not in _wrec or (abs(n - ref) < 600000) or (ref > n and age > 900000)
+    need = sorted((t for k, t in pick.items() if stale(k, t)), key=lambda t: abs(n - edex.ref_ms(t)))
+    with ThreadPoolExecutor(8) as ex:
+        for got in ex.map(_fetch_warn, [need[i:i + 30] for i in range(0, len(need), 30)]):
+            _wrec.update(got)
+            _wtime.update({k: n for k in got})
+            if not _wstate["complete"]:
+                progress()
+    for k in [k for k in _wrec if k not in pick]:
+        del _wrec[k]
+    _wstate["complete"] = True
+
+
+_wstate = {"complete": False}
+
+
+def warnings():
+    n = now()
+    best = {}
+    for rec in (r for v in list(_wrec.values()) for r in v):
+        k = (rec["office"], rec["phensig"], rec["etn"])
+        best.setdefault(k, []).append(rec)
+    out = []
+    for rs in best.values():
+        # Products split one event into segments, each with its own UGC list.
+        last = {}
+        for r in sorted(rs, key=lambda r: r["issue"]):
+            last[r["ugc"]] = r
+        newest = max(r["issue"] for r in rs)
+        out += [r for r in last.values() if r["issue"] == newest and r["phensig"] and r["act"] not in ("CAN", "EXP", "UPG")
+                and r["end"] > n and r["rings"]]
+    return {"complete": _wstate["complete"], "items": out}
+
+
+def warning_text(ref, office, etn, phensig):
+    r = edex.request("warning", params=("rawmessage", "xxxid", "etn", "phensig"))
+    ts = [t for t in edex.dal().getAvailableTimes(r, False) if edex.ref_ms(t) == ref]
+    for x in edex.dal().getGeometryData(r, ts):
+        if (str(x.getString("xxxid")), str(x.getString("etn")), str(x.getString("phensig"))) == (office, etn, phensig):
+            return {"text": str(x.getString("rawmessage")).replace("\r", "").replace("\x01", "").replace("\x03", "").strip()}
+    raise KeyError("text not found")
+
+
+# ---------------------------------------------------------------- soundings
+def raob_stations():
+    n = now()
+    r = edex.request("bufrua", params=("staName", "staElev"))
+    seen = {}
+    for x in edex.dal().getGeometryData(r, edex.timerange(n - 14 * 3600000, n)):
+        p = x.getGeometry()
+        if p is not None and not (p.x == 0 and p.y == 0):
+            seen[str(x.getLocationName())] = {"id": str(x.getLocationName()), "name": str(x.getString("staName")).strip(),
+                                              "lat": round(p.y, 3), "lon": round(p.x, 3)}
+    return list(seen.values())
+
+
+def raob(station, ref):
+    r = edex.request("bufrua", station, ("prMan", "htMan", "tpMan", "tdMan", "wdMan", "wsMan", "prSigT", "tpSigT", "tdSigT",
+                                         "htSigW", "wdSigW", "wsSigW", "staElev", "staName", "sfcPressure"))
+    ts = [t for t in edex.times("bufrua", station, "staName") if edex.ref_ms(t) == ref]
+    th, wind, elev, name, pos = {}, [], None, station, None
+    hts = {}
+    for x in edex.dal().getGeometryData(r, ts):
+        P = x.getParameters()
+        g = x.getGeometry()
+        pos = pos or (g and [g.x, g.y])
+        if "staElev" in P:
+            elev = _num(x, "staElev") if elev is None else elev
+        if "staName" in P:
+            name = str(x.getString("staName")).strip() or name
+        if "prMan" in P:
+            p = _num(x, "prMan")
+            if not p:
+                continue
+            T, Td, h = _num(x, "tpMan"), _num(x, "tdMan"), _num(x, "htMan")
+            p /= 100
+            if T and T > 150:
+                th[round(p, 1)] = [p, T - 273.15, Td - 273.15 if Td and Td > 100 else None]
+            if h is not None:
+                hts[p] = h
+            wd, ws = _num(x, "wdMan"), _num(x, "wsMan")
+            if wd is not None and ws is not None:
+                wind.append([p, h, wd, ws * 1.94384])
+        elif "prSigT" in P:
+            p, T, Td = _num(x, "prSigT"), _num(x, "tpSigT"), _num(x, "tdSigT")
+            if p and T and T > 150:
+                th.setdefault(round(p / 100, 1), [p / 100, T - 273.15, Td - 273.15 if Td and Td > 100 else None])
+        elif "htSigW" in P:
+            h, wd, ws = _num(x, "htSigW"), _num(x, "wdSigW"), _num(x, "wsSigW")
+            if h is not None and wd is not None and ws is not None:
+                wind.append([None, h, wd, ws * 1.94384])
+    lv = sorted(th.values(), reverse=True)
+    # 1000 mb and friends are reported even when below ground.
+    man = [w[0] for w in wind if w[0]]
+    if lv and len(lv) > 3:
+        sfc = max((p for p, h in hts.items() if elev is not None and abs(h - elev) < 3), default=None)
+        if sfc:
+            lv = [l for l in lv if l[0] <= sfc + .05]
+    if len(lv) < 5:
+        raise KeyError("not enough levels in this sounding")
+    # Hypsometric heights from the surface so every level has one.
+    z = [elev or 0.0]
+    for a, b in zip(lv, lv[1:]):
+        tv = lambda l: (l[1] + 273.15) * (1 + 0.61 * _w(l[2], l[0]))
+        z.append(z[-1] + 29.2712 * (tv(a) + tv(b)) / 2 * math.log(a[0] / b[0]))
+    ps = np.log([l[0] for l in lv])
+    pts = sorted({round(w[1] if w[1] is not None else float(np.interp(-math.log(w[0]), -ps, z)), 0):
+                  (-w[3] * math.sin(math.radians(w[2])), -w[3] * math.cos(math.radians(w[2]))) for w in wind}.items())
+    pts = [q for q in pts if q[0] >= z[0] - 5]
+    out = []
+    for l, h in zip(lv, z):
+        u = v = None
+        if pts and h <= pts[-1][0] + 1:
+            u = float(np.interp(h, [q[0] for q in pts], [q[1][0] for q in pts]))
+            v = float(np.interp(h, [q[0] for q in pts], [q[1][1] for q in pts]))
+        out.append({"p": round(l[0], 1), "z": round(h, 1), "t": round(l[1], 2), "td": None if l[2] is None else round(l[2], 2),
+                    "u": u, "v": v})
+    return {"title": f"{name} RAOB", "ref": ref, "fcst": 0, "lon": pos and pos[0], "lat": pos and pos[1], "levels": out}
+
+
+def _w(td, p):
+    if td is None:
+        return 0.0
+    e = 6.112 * math.exp(17.67 * td / (td + 243.5))
+    return 0.622 * e / max(1, p - e)
+
+
+def model_sounding(model, lat, lon, ref, fcst):
+    lv = [l for l in edex.levels("grid", model, "T") if str(l).endswith("MB") and "_" not in str(l)
+          and 100 <= float(str(l)[:-2]) <= 1050]
+    if not lv:
+        raise KeyError(f"{model} has no pressure-level temperature")
+    anylev = min(lv, key=lambda l: abs(float(str(l)[:-2]) - 500))
+    ts = edex.times("grid", model, "T", str(anylev))
+    refs = sorted({edex.ref_ms(t) for t in ts})
+    if not ref:
+        ref = next((r for r in reversed(refs) if any(edex.ref_ms(t) == r and edex.fcst_s(t) == fcst for t in ts)), refs[-1])
+    t = edex.find_time(ts, ref, fcst)
+
+    def get(d, ps, levels):
+        r = edex.request("grid", model, ps, levels, box(lon - d, lat - d, lon + d, lat + d))
+        return edex.dal().getGridData(r, [t])
+    for d in (0.2, 0.6, 1.5):     # widen for coarse models; a Point envelope returns nothing
+        gs = get(d, ("T", "RH", "uW", "vW", "GH"), lv)
+        if gs:
+            break
+    if not gs:
+        raise KeyError("point is outside the model domain")
+    lo, la = gs[0].getLatLonCoords()
+    i = np.unravel_index(np.argmin((np.asarray(la) - lat) ** 2 + ((np.asarray(lo) - lon) * math.cos(math.radians(lat))) ** 2), np.asarray(la).shape)
+    # Model u/v are grid-relative: rotate by the local bearing of grid north.
+    lo_, la_ = np.asarray(lo), np.asarray(la)
+    r0 = max(i[0] - 1, 0)
+    r1 = min(r0 + 1, la_.shape[0] - 1)
+    north = 0.0 if r0 == r1 else math.atan2((lo_[r0, i[1]] - lo_[r1, i[1]]) * math.cos(math.radians(lat)), la_[r0, i[1]] - la_[r1, i[1]])
+
+    def rot(d):
+        if "uW" in d and "vW" in d:
+            u, v = d["uW"], d["vW"]
+            d["uW"], d["vW"] = u * math.cos(north) + v * math.sin(north), -u * math.sin(north) + v * math.cos(north)
+    P = {}
+    for g in gs:
+        v = float(g.getRawData()[i])
+        if math.isfinite(v) and abs(v) < 9e5:
+            P.setdefault(float(str(g.getLevel())[:-2]), {})[str(g.getParameter())] = v
+    for d_ in P.values():
+        rot(d_)
+    psfc = None
+    sfc = {}
+    try:
+        av = edex.params("grid", model)
+        l0 = next((l for l in edex.levels("grid", model, "P") if str(l) == "0.0SFC"), None) if "P" in av else None
+        if l0:
+            s = get(d, ("P", "GH"), [l0])
+            for g in s:
+                sfc[str(g.getParameter())] = float(g.getRawData()[i])
+        psfc = sfc.get("P", 0) / 100 or None
+        l2 = [l for l in edex.levels("grid", model, "T") if str(l) == "2.0FHAG"]
+        l10 = [l for l in edex.levels("grid", model, "uW") if str(l) == "10.0FHAG"]
+        if l2:
+            for g in get(d, ("T", "RH", "DpT"), l2):
+                sfc[str(g.getParameter())] = float(g.getRawData()[i])
+        if l10:
+            for g in get(d, ("uW", "vW"), l10):
+                sfc[str(g.getParameter())] = float(g.getRawData()[i])
+            rot(sfc)
+    except Exception:
+        edex.reset()
+
+    def dew(T, rh):
+        e = max(rh, 0.5) / 100 * 6.112 * math.exp(17.67 * T / (T + 243.5))
+        return 243.5 * math.log(e / 6.112) / (17.67 - math.log(e / 6.112))
+    out = []
+    for p in sorted(P, reverse=True):
+        q = P[p]
+        if not {"T", "GH"} <= q.keys() or (psfc and p >= psfc):
+            continue
+        T = q["T"] - 273.15
+        out.append({"p": p, "z": q["GH"], "t": T, "td": dew(T, q["RH"]) if "RH" in q else None,
+                    "u": q["uW"] * 1.94384 if "uW" in q else None, "v": q["vW"] * 1.94384 if "vW" in q else None})
+    if psfc and "T" in sfc and out:
+        T = sfc["T"] - 273.15
+        td = sfc["DpT"] - 273.15 if "DpT" in sfc else dew(T, sfc["RH"]) if "RH" in sfc else out[0]["td"]
+        z0 = out[0]["z"] - 29.27 * (T + 273.15) * math.log(psfc / out[0]["p"])
+        out.insert(0, {"p": psfc, "z": z0, "t": T, "td": min(td, T), "u": sfc["uW"] * 1.94384 if "uW" in sfc else out[0]["u"],
+                       "v": sfc["vW"] * 1.94384 if "vW" in sfc else out[0]["v"]})
+    if len(out) < 5:
+        raise KeyError("not enough levels in this profile")
+    valid = [t2 for t2 in ts if edex.ref_ms(t2) == ref]
+    return {"title": f"{model} {lat:.2f},{lon:.2f}", "ref": ref, "fcst": fcst, "lat": float(np.asarray(la)[i]),
+            "lon": float(np.asarray(lo)[i]), "levels": out, "fcsts": [edex.fcst_s(x) for x in valid]}
+
+
+# ---------------------------------------------------------------- maps
+MAPS = {  # name: (table, geometry column, attributes)
+    "world": ("world", "the_geom_0_064", ("name",)),
+    "states": ("states", "the_geom_0_004", ("state", "name")),
+    "county": ("county", "the_geom_0_004", ("countyname", "state", "cwa", "fips", "time_zone")),
+    "cwa": ("cwa", "the_geom_0_004", ("wfo", "citystate")),
+    "interstate": ("interstate", "the_geom_0_004", ("name",)),
+    "lake": ("lake", "the_geom_0_004", ("name",)),
+    "rfc": ("rfc", "the_geom_0_016", ("site_id",)),
+    "artcc": ("artcc", "the_geom_0_016", ("artcc",)),
+    "city": ("city", "the_geom", ("name", "st", "population", "warngenlev")),
+}
+
+
+def rings(g):
+    if g is None or g.is_empty:
+        return []
+    r5 = lambda cs: [[round(c[0], 4), round(c[1], 4)] for c in cs]
+    t = g.geom_type
+    if t == "Polygon":
+        return [r5(g.exterior.coords)] + [r5(i.coords) for i in g.interiors]
+    if t in ("LineString", "LinearRing"):
+        return [r5(g.coords)]
+    if t == "Point":
+        return [[[round(g.x, 4), round(g.y, 4)]]]
+    return [x for s in g.geoms for x in rings(s)]
+
+
+def map_file(name, cache):
+    f = cache / f"map_{name}.json"
+    if f.exists():
+        return f
+    table, geom, attrs = MAPS[name]
+    r = edex.request("maps", params=attrs, table="mapdata." + table, geomField=geom)
+    feats = []
+    for x in edex.dal().getGeometryData(r, []):
+        rs = rings(x.getGeometry())
+        if not rs:
+            continue
+        feats.append({"r": rs, "p": {a: str(x.getString(a)) for a in attrs if a in x.getParameters()}})
+    tmp = f.with_suffix(".tmp")
+    tmp.write_text(json.dumps(feats, separators=(",", ":")))
+    tmp.replace(f)
+    return f
