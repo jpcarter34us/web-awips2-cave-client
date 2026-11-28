@@ -1,0 +1,11 @@
+**
+!web
+!server
+!legacy/ubuntu-18.04/Dockerfile
+!README.md
+!THIRD_PARTY_LICENSE_AWIPS.txt
+web/node_modules
+web/dist
+server/cache
+**/__pycache__
+**/.DS_Store

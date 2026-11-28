@@ -1,0 +1,20 @@
+import test from 'node:test'; import assert from 'node:assert/strict';
+import { FIELDS, toRows, thetaE, azimuths, type XS } from '../src/xscalc.ts';
+const near = (a: number, b: number, e: number) => assert.ok(Math.abs(a - b) <= e, `${a} vs ${b}`);
+function xs(lon: number[], lat: number[], u: number, v: number): XS {
+  const levels = [1000, 850, 700, 500], n = lon.length, fill = (x: number) => new Float32Array(levels.length * n).fill(x);
+  const T = fill(0); levels.forEach((p, k) => { for (let i = 0; i < n; i++) T[k * n + i] = 300 * Math.pow(p / 1000, .2854); });
+  return { model: 'x', n, levels, length: 1, dx: 1, lon: Float32Array.from(lon), lat: Float32Array.from(lat), ps: new Float32Array(n), f: { T, RH: fill(50), uW: fill(u), vW: fill(v) } };
+}
+test('west-east section: south wind blows into it, west wind along it', () => {
+  const s = xs([-100, -99, -98], [40, 40, 40], 0, 10); near(FIELDS.norm.fn(s)[1], 19.44, .1); near(FIELDS.tang.fn(s)[1], 0, .4);
+  const w = xs([-100, -99, -98], [40, 40, 40], 10, 0); near(FIELDS.tang.fn(w)[1], 19.44, .1); near(FIELDS.norm.fn(w)[1], 0, .4);
+});
+test('south-north section: west wind is out of the page', () => near(FIELDS.norm.fn(xs([-100, -100, -100], [38, 39, 40], 10, 0))[1], -19.44, .1));
+test('azimuth of an eastward line', () => near(azimuths(xs([-100, -99], [0, 0], 0, 0))[0], Math.PI / 2, .001));
+test('dry adiabatic profile has constant theta', () => { const t = FIELDS.theta.fn(xs([-100, -99], [40, 40], 0, 0)); for (const v of t) near(v, 300, .05); });
+test('theta-e of 20C saturated air at 1000 mb is about 335 K', () => near(thetaE(20, 100, 1000), 335, 3));
+test('rows interpolate in ln p and leave gaps missing', () => {
+  const s = xs([-100, -99], [40, 40], 0, 0), v = new Float32Array(8); s.levels.forEach((p, k) => v.fill(Math.log(p), k * 2, k * 2 + 2)); const r = toRows(s, v, 21, 100, 1050);
+  assert.ok(Number.isNaN(r[0])); assert.ok(Number.isNaN(r[40])); for (let i = 0; i < 21; i++) { const p = 100 * Math.pow(10.5, i / 20); if (p >= 500 && p <= 1000) near(r[i * 2], Math.log(p), 1e-4); }
+});
