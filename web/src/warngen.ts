@@ -2,7 +2,7 @@ import { cachedJson, type Feature } from './api.ts';
 import { dest, distAz, type XY } from './proj.ts';
 import { pip } from './geom.ts';
 import { p2, type Scene } from './resources.ts';
-import type { Display } from './display.ts';
+import type { Display, Tool } from './display.ts';
 import { h, win, select, field } from './ui.ts';
 
 // Practice only: text is built locally and nothing here can transmit a product.
@@ -33,8 +33,8 @@ export function overlaps(f: Feature, poly: number[][]): boolean {
 const tz: Record<string, [string, string]> = { E: ['America/New_York', 'E'], C: ['America/Chicago', 'C'], M: ['America/Denver', 'M'], m: ['America/Phoenix', 'M'], P: ['America/Los_Angeles', 'P'], A: ['America/Anchorage', 'AK'], H: ['Pacific/Honolulu', 'H'] };
 const local = (ms: number, z: string, opt: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat('en-US', { timeZone: z, ...opt }).format(ms);
 const clock = (ms: number, z: string) => local(ms, z, { hour: 'numeric', minute: '2-digit', timeZoneName: 'short' }).toUpperCase().replace(':', '');
-export function openWarnGen(d: Display) {
-  const { win: w, fresh } = win('warngen', 'WarnGen (PRACTICE)', 470, 640, () => { d.tool = null; d.el.classList.remove('tooling'); d.redraw(); }); if (!fresh) return; w.el.style.left = Math.max(8, innerWidth - w.el.offsetWidth - 10) + 'px'; w.el.style.top = '66px';
+export function openWarnGen(d: Display, home = '') {
+  const { win: w, fresh } = win('warngen', 'WarnGen (PRACTICE)', 470, 640, () => { d.tools = d.tools.filter(t => t !== tool); d.el.classList.remove('tooling'); d.redraw(); }); if (!fresh) return; w.el.style.left = Math.max(8, innerWidth - w.el.offsetWidth - 10) + 'px'; w.el.style.top = '66px';
   let type = 'SVR', mins = 45, poly: number[][] = [], wind = '60 mph', hail = '1.00 inch', moved = false, warn = '';
   const [cl, cb] = d.llAt(d.el.clientWidth / 2, d.el.clientHeight / 2); const t0 = Date.now(), now = () => d.frames[d.idx]?.valid ?? t0;
   const tracks = new Map<number, Track>(); let cur: Track = { lon: cl, lat: cb, t: now() }; tracks.set(cur.t, cur); let mot: XY = [60, 30];
@@ -42,7 +42,7 @@ export function openWarnGen(d: Display) {
   const here = (): Track => { const t = now(), x = tracks.get(t); if (x) return x; const dt = (t - cur.t) / 3600e3, [lo, la] = dest(cur.lon, cur.lat, dt >= 0 ? mot[0] : mot[0] + 180, Math.abs(dt) * mot[1] * 1852); return { lon: lo, lat: la, t }; };
   let lastT = now(), grab: null | { k: 'storm' } | { k: 'vtx'; i: number } | { k: 'poly'; ll: XY } = null;
   d.el.classList.add('tooling');
-  d.tool = {
+  const tool: Tool = {
     draw(s: Scene) {
       if (!moved && now() !== lastT) { lastT = now(); poly = trackPolygon(here(), mot[0], mot[1], mins); }
       const c = s.ctx, col = TYPES[type].color, P = poly.map(p => s.toPx(p[0], p[1])); c.lineWidth = 3; c.strokeStyle = '#000'; const outline = () => { c.beginPath(); P.forEach((p, i) => i ? c.lineTo(...p) : c.moveTo(...p)); c.closePath(); c.stroke(); };
@@ -53,8 +53,7 @@ export function openWarnGen(d: Display) {
       c.fillStyle = '#fff'; c.font = '600 12px system-ui'; c.textAlign = 'left'; c.textBaseline = 'alphabetic'; if (tracks.size < 2) c.fillText('Drag me to the storm, step back a frame, drag again', a[0] + 16, a[1] - 8);
     },
     down(e, ll, px) {
-      const r = d.el, toPx = (p: number[]): XY => { const q = d.proj.fwd(p[0], p[1]); const W = d.panels === 1 ? r.clientWidth : r.clientWidth / 2, H = d.panels === 4 ? r.clientHeight / 2 : r.clientHeight; const pi = d.panelAt(...px); return [(pi % 2) * W + W / 2 + (q[0] - d.cx) / d.mpp, Math.floor(pi / 2) * H + H / 2 - (q[1] - d.cy) / d.mpp]; };
-      const near = (p: number[], t: number) => { const q = toPx(p); return Math.hypot(q[0] - px[0], q[1] - px[1]) < t; }, o = here();
+      const near = (p: number[], t: number) => { const q = d.toPx(p[0], p[1], px); return Math.hypot(q[0] - px[0], q[1] - px[1]) < t; }, o = here();
       if (near([o.lon, o.lat], 14)) { grab = { k: 'storm' }; return true; }
       const i = poly.findIndex(p => near(p, 10)); if (i >= 0) { if (e.altKey && poly.length > 3) { poly.splice(i, 1); moved = true; status(); return true; } grab = { k: 'vtx', i }; return true; }
       if (pip(ll[0], ll[1], poly)) { grab = { k: 'poly', ll }; return true; } return false;
@@ -68,6 +67,7 @@ export function openWarnGen(d: Display) {
     },
     up() { grab = null; },
   };
+  d.tools.unshift(tool);
   const info = h('div', { class: 'wginfo' }), ta = h('textarea', { class: 'wgtext', spellcheck: false, 'aria-label': 'Practice product text' }), opts = h('div', { class: 'wgopts' });
   const status = () => { info.textContent = `Motion: from ${compass(mot[0] + 180)} (${Math.round((mot[0] + 180) % 360)}°) at ${mot[1].toFixed(0)} kt.  Track points: ${tracks.size}.  ${warn}`; };
   const form = () => {
@@ -81,7 +81,7 @@ export function openWarnGen(d: Display) {
     ta.value = 'Finding counties and cities...'; let counties: Feature[], cities: Feature[];
     try { [counties, cities] = await Promise.all([cachedJson<Feature[]>('maps/county'), cachedJson<Feature[]>('maps/city')]); } catch (e) { ta.value = `Could not load map data: ${(e as Error).message}`; return; }
     const hit = counties.filter(f => overlaps(f, poly)); if (!hit.length) { warn = 'Polygon covers no counties.'; status(); ta.value = ''; return; } warn = '';
-    const o = here(), T = TYPES[type], office = (hit.map(f => f.p.cwa).filter(Boolean).sort((a, b) => hit.filter(f => f.p.cwa === b).length - hit.filter(f => f.p.cwa === a).length)[0] ?? 'XXX').slice(0, 3), mine = hit.filter(f => (f.p.cwa ?? '').slice(0, 3) === office), use = mine.length ? mine : hit;
+    const o = here(), T = TYPES[type], office = home && hit.some(f => (f.p.cwa ?? '').slice(0, 3) === home) ? home : (hit.map(f => f.p.cwa).filter(Boolean).sort((a, b) => hit.filter(f => f.p.cwa === b).length - hit.filter(f => f.p.cwa === a).length)[0] ?? 'XXX').slice(0, 3), mine = hit.filter(f => (f.p.cwa ?? '').slice(0, 3) === office), use = mine.length ? mine : hit;
     const iss = Math.floor(Date.now() / 60000) * 60000, exp = Math.ceil((iss + mins * 60000) / 300000) * 300000, z = tz[(use[0].p.time_zone ?? 'C')[0]] ?? tz.C, ZN = z[0];
     const Z = (ms: number) => { const x = new Date(ms); return `${p2(x.getUTCFullYear() % 100)}${p2(x.getUTCMonth() + 1)}${p2(x.getUTCDate())}T${p2(x.getUTCHours())}${p2(x.getUTCMinutes())}Z`; }, dhm = (ms: number) => { const x = new Date(ms); return `${p2(x.getUTCDate())}${p2(x.getUTCHours())}${p2(x.getUTCMinutes())}`; };
     const ugc = [...new Set(use.map(f => `${f.p.state}C${(f.p.fips ?? '').slice(-3)}`))].sort(), big = cities.filter(c => +(c.p.population || 0) > 200), mph = Math.round(mot[1] * 1.15078 / 5) * 5;

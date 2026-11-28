@@ -5,3 +5,4 @@ shapely
 numpy
 thrift
 six
+pyproj

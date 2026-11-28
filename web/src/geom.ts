@@ -129,9 +129,44 @@ export function segs(lines: Iterable<ArrayLike<number>>, stride: 2, fwd: (a: num
   }
   return new Float32Array(o);
 }
+/** Signed area of a lon/lat ring in square degrees (shoelace); only used to order polygons. */
+export function area(ring: number[][]) { let t = 0; for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) t += (ring[j][0] - ring[i][0]) * (ring[j][1] + ring[i][1]); return t / 2; }
 export function pip(x: number, y: number, ring: number[][]) {
   let c = false;
   for (let i = 0, j = ring.length - 1; i < ring.length; j = i++)
     if ((ring[i][1] > y) !== (ring[j][1] > y) && x < (ring[j][0] - ring[i][0]) * (y - ring[i][1]) / (ring[j][1] - ring[i][1]) + ring[i][0]) c = !c;
   return c;
+}
+/**
+ * Evenly spaced streamlines (after Jobard and Lefer) over a w x h box. dir(x, y) gives the unit
+ * direction the flow goes, or null where there is no data. Returns polylines in box pixels.
+ */
+export function traceStreamlines(w: number, h: number, sep: number, dir: (x: number, y: number) => XY | null): XY[][] {
+  const G = Math.max(6, sep / 3), nx = Math.ceil(w / G) + 2, ny = Math.ceil(h / G) + 2, U = new Float32Array(nx * ny).fill(NaN), V = new Float32Array(nx * ny).fill(NaN);
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) { const v = dir(i * G, j * G); if (v) { U[j * nx + i] = v[0]; V[j * nx + i] = v[1]; } }
+  const at = (x: number, y: number): XY | null => {
+    const fi = x / G, fj = y / G, i = Math.floor(fi), j = Math.floor(fj); if (i < 0 || j < 0 || i >= nx - 1 || j >= ny - 1) return null;
+    const a = fi - i, b = fj - j, k = j * nx + i, w4 = [(1 - a) * (1 - b), a * (1 - b), (1 - a) * b, a * b], ks = [k, k + 1, k + nx, k + nx + 1];
+    let u = 0, v = 0; for (let q = 0; q < 4; q++) { if (Number.isNaN(U[ks[q]])) return null; u += U[ks[q]] * w4[q]; v += V[ks[q]] * w4[q]; }
+    const L = Math.hypot(u, v); return L > 1e-6 ? [u / L, v / L] : null;
+  };
+  const cs = sep / 2, cx = Math.ceil(w / cs) + 1, cy = Math.ceil(h / cs) + 1, occ = new Uint8Array(cx * cy), cell = (x: number, y: number) => Math.floor(y / cs) * cx + Math.floor(x / cs);
+  const inside = (x: number, y: number) => x >= 0 && y >= 0 && x < w && y < h, step = 2.5, out: XY[][] = [];
+  const run = (x: number, y: number, sgn: number, own: Set<number>) => {
+    const pts: XY[] = [];
+    for (let n = 0; n < 600; n++) {
+      const d1 = at(x, y); if (!d1) break; const d2 = at(x + d1[0] * step * sgn / 2, y + d1[1] * step * sgn / 2); if (!d2) break;
+      const X = x + d2[0] * step * sgn, Y = y + d2[1] * step * sgn; if (!inside(X, Y)) break;
+      const c = cell(X, Y); if (occ[c] && !own.has(c)) break; if (pts.length > 4 && Math.hypot(X - pts[0][0], Y - pts[0][1]) < step) break; // closed loop
+      own.add(c); pts.push([X, Y]); x = X; y = Y;
+    }
+    return pts;
+  };
+  for (let y = sep / 2; y < h; y += sep) for (let x = sep / 2; x < w; x += sep) {
+    if (occ[cell(x, y)] || !at(x, y)) continue;
+    const own = new Set<number>([cell(x, y)]), line = [...run(x, y, -1, own).reverse(), [x, y] as XY, ...run(x, y, 1, own)];
+    if (line.length * step < sep * .8) continue;
+    own.forEach(c => { occ[c] = 1; }); out.push(line);
+  }
+  return out;
 }

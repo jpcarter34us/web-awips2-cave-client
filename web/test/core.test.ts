@@ -34,3 +34,7 @@ test('contours close and join', () => {
 test('contours skip missing data', () => { const g = new Float32Array([0, 1, NaN, 0, 1, 1, 0, 1, 1]); assert.equal(contours(g, 3, 3, [.5]).length, 1); });
 test('unknown projection is an error', () => assert.throws(() => fromCrs({ name: 'Bonne', params: {}, a: 1, rf: 1 })));
 test('pip', () => assert.ok(pip(.5, .5, [[0, 0], [1, 0], [1, 1], [0, 1]]) && !pip(2, 2, [[0, 0], [1, 0], [1, 1], [0, 1]])));
+test('RRFS polar stereographic corners match EDEX', () => {
+  const g = { crs: { name: 'Stereographic_North_Pole', params: { semi_major: 6371229, central_meridian: -112, Standard_Parallel_1: 60, scale_factor: 1 }, a: 0, rf: 0 }, nx: 23, ny: 25, extent: [1355929.7500178963, -6166383.449168081, 1654929.7500178963, -5841383.449168081] as [number, number, number, number] };
+  let p = gridLL(g, 0, 0); near(p[0], -98.88527, .001); near(p[1], 36.407745, .001); p = gridLL(g, 22, 24); near(p[0], -97.01828, .001); near(p[1], 33.58595, .001);
+});

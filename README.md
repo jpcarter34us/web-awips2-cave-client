@@ -12,12 +12,83 @@ Not operational, and not affiliated with NOAA, NWS or NSF Unidata. Use weather.g
 Needs Python 3.11+ and Node 20+. Development: run `.venv/bin/python server/run.py` and `npm --prefix web run dev`
 (http://localhost:5199). Tests: `npm --prefix web test`.
 
+### Docker
+
+    docker compose up -d --build      # then open http://localhost:8765
+    docker compose logs -f
+    docker compose down               # add -v to drop the frame cache too
+
+Settings go in `.env` (see `.env.example`): `EDEX_HOST`, `WEB_CAVE_BIND`, `WEB_CAVE_PORT`, `WORKERS`, `CACHE_MB`, `MEM_LIMIT`. The
+container runs as a non-root user with a read-only filesystem and is published on this machine only
+unless `WEB_CAVE_BIND=0.0.0.0` is set. It has no login or HTTPS, so open it only on a network you trust.
+
+Ubuntu 18.04 (or any docker-compose v1 host): use `legacy/ubuntu-18.04`, see its README.
+
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `EDEX_HOST` | `edex-cloud.unidata.ucar.edu` | EDEX server to use |
 | `PORT` / `BIND` | `8765` / `127.0.0.1` | Listen address. There is no login, so do not expose it as is |
 | `WORKERS` | `4` | Gateway processes |
 | `CACHE_MB` | `1500` | Disk cache for decoded frames (`server/cache`) |
+
+File > Cache can purge the gateway's cache. Anyone who can reach the gateway can do that, which only slows loading for a while.
+
+## Using it
+
+- **Time match basis** (Options > Time Match Basis, or right-click a legend): the product whose times make the loop
+  frames; every other product shows its nearest time. Automatic uses the first product loaded, as CAVE does.
+- **File menu**: Clear All Panes (every pane, window and tool), Reload All Products, Procedures (save and load the
+  whole display, all five panes, with import and export to a file), Restore Last Session (saved every 15 s, optionally at
+  startup), Cache (browser and gateway frame cache), Reset CAVE (defaults; keeps preferences and procedures).
+- **Lightning**: Satellite > GOES-East/West GLM Lightning. **Terminal radar**: Radar > TDWR, Up/Down steps elevations.
+- **Surface analysis**: Surface > MSLP analyses, MSLP and 1000-500 mb thickness, and RTMA fields.
+- **SPC and WPC**: Surface > SPC (Day 1-3 outlooks, mesoscale discussions, watches) and Surface > WPC (surface fronts and
+  pressure centers, QPF, probability of exceeding flash flood guidance).
+- **VAD Wind Profile**: in each WSR-88D's radar menu. Time-height barbs coloured by RMS error; hover for values.
+- **NSHARP**: follows the main loop's frame time (Follow loop). Click the sounding, then Left/Right step it on its own.
+  Hover the Skew-T for T, Td, RH, height and wind at that pressure.
+  **Chart...** sets the temperature range and the top and bottom pressure (height); the choice is kept, and
+  **Default view** returns to -40 to 50°C, 1050 to 100 mb.
+- **Colour tables**: Options → Color Tables switches between Modern (default: smooth reflectivity, velocity and water
+  vapor tables) and Classic AWIPS. Products whose table you picked by hand keep it. All tables stay in Image Properties.
+- **Home point**: Preferences → Home view can centre on the office or on any point (typed, picked on the map, or the
+  current view) with its own width. Home and startup go there.
+- **Wind display**: each wind product's legend menu → Wind Display offers barbs, arrows or streamlines; Options → Wind
+  Display sets what new wind products use. Procedures keep the choice.
+- **Radar cross section**: Radar → any WSR-88D → Radar Cross Section, or Source → Radar tilts in the cross section bar.
+  Products: reflectivity, velocity, ZDR, CC, KDP and hydrometeor class (TDWR: reflectivity and velocity). Uses each
+  tilt's latest sweep at the frame time, along the same baselines as model sections. Display is Interpolated (between beam
+  centres; velocity and dual-pol do not blend into empty beams, and HC takes the nearer beam) or Beam by beam (each tilt one
+  beam wide), with optional beam paths. EDEX has only the lowest Level 3 tilts (often 0.5° to about 3°; velocity often
+  only three), so tall storms near the radar are cut off above the top beam.
+- **Satellite**: every sector EDEX has (GOES-East/West CONUS, Meso 1 and 2, Full Disk, Alaska and Puerto Rico regional,
+  Arctic and Antarctic composites). Each GOES sector has quick IR/visible/water vapor items, all 16 ABI channels and the
+  derived products EDEX holds for it. **GeoColor** and **RGBs** (Airmass, Nighttime Microphysics, Day Cloud Phase on Meso,
+  Fire Temperature, Dust) are built by the gateway from several channels (`server/rgb.py`). GeoColor is true colour by
+  day (synthetic green) blending by solar zenith angle into IR clouds and low cloud/fog over a dark background at night.
+  EDEX cannot return the 0.5 km red channel for CONUS, so CONUS GeoColor approximates red from the blue and veggie bands.
+  Each CONUS RGB frame needs several full-resolution channels, so the first loop takes a minute or two; frames are cached.
+- **Precipitation type**: each model's Precip and Moisture menu (HRRR, RAP, NAM 12/40, GFS 20 km, HiResW), Surface →
+  Precipitation Type, and MRMS → Precipitation (observed surface precip flag). Classes are rain, snow, sleet, freezing
+  rain, rain/snow and mixes with ice, built from AWIPS `PTyp` (the categorical CRAIN/CSNOW/CICEP/CFRZR flags). Each is
+  shaded by the model's composite reflectivity where it has one (not GFS or NAM 40). Model loops start at F01: the
+  analysis carries no precipitation flags. Sampling names the type.
+- **Panel layouts**: View → Panel Layout, the map right-click menu or the toolbar: 1, 1x2, 2x2, 2x3, 3x3, 4x4 and 6x6. The
+  radar menu has a six-panel Z/V/ZDR/CC/KDP/HC preset.
+- **Warning fill**: a warnings product's legend menu → Polygon Fill (none, light, medium, heavy); Options → Warning Fill
+  sets the default. Larger areas are filled first, so a warning inside a watch keeps its colour.
+- **Site layers**: Maps → RAOB Sites and WSR-88D Sites. Click a RAOB ring for its sounding, or a radar diamond for its
+  0.5° base reflectivity (centred in a single panel, or loaded into the clicked panel of a multi-panel layout). Where a
+  RAOB shares a radar's site, a small menu asks which.
+- **RAOB Station Plots** (Upper Air menu): 00Z/12Z mandatory levels 1000-100 mb from EDEX (`bufrua`), plotted as
+  temperature, dewpoint depression, coded height and wind. Optional RAP or GFS height (and temperature or
+  isotach) analyses load with them. Sample a station for its values.
+
+### Data sources
+
+Everything comes from EDEX except SPC outlooks and mesoscale discussions (spc.noaa.gov and
+mapservices.weather.noaa.gov) and WPC coded surface fronts (wpc.ncep.noaa.gov), which EDEX does not carry. The gateway
+fetches those and caches them for a few minutes, so it needs outbound HTTPS to those hosts as well as to EDEX.
 
 ## Layout
 
@@ -31,6 +102,10 @@ Needs Python 3.11+ and Node 20+. Development: run `.venv/bin/python server/run.p
 | `web/src/resources.ts`, `style.ts` | Products and their style rules |
 | `web/src/display.ts` | Map pane: panels, loop, time matching, legends, input |
 | `web/src/thermo.ts`, `sounding.ts` | Sounding analysis and NSHARP-style window |
+| `web/src/upperair.ts`, `plotcalc.ts` | Upper air station plots; height coding and Skew-T view limits |
+| `server/xsect.py`, `web/src/xsect.ts`, `xscalc.ts` | Cross sections: sampling, pane and baselines, derived fields |
+| `server/rgb.py` | GOES multi-channel RGB composites (GeoColor, Airmass and others) |
+| `web/src/sites.ts` | Clickable RAOB and WSR-88D site layers |
 | `web/src/warngen.ts` | Practice WarnGen. Text only; nothing can be transmitted |
 
 ## EDEX behaviour worth knowing (checked 2026-11-25)
@@ -39,6 +114,23 @@ Needs Python 3.11+ and Node 20+. Development: run `.venv/bin/python server/run.p
 - Lambert and polar model winds are grid-relative. They are rotated to true north here.
 - The data access API's radar geometry has no usable azimuths, so radar uses `GetRadarDataRecordRequest`.
 - A `Point` envelope on grids returns nothing. Model soundings use a small box and pick the nearest cell.
+- Pressure levels for cross sections: RAP 37, GFS20 29, AIGFS 12, GFS1p0 11, RRFS 9, HRRR 5. AIGFS and RRFS have no
+  surface pressure, so their terrain is not masked.
+- RRFS capitalizes `Standard_Parallel_1` in its CRS, so CRS parameter names are lower-cased.
+- GLM lightning is gridded only (Flash Extent Density, Minimum Flash Area, Total Optical Energy; 1 and 5 minute) in
+  the EFD and WFD full disk sectors. Point lightning (`binlightning`) fails on the public server.
+- Satellite: visible channels arrive as 0-1 reflectance. The CONUS 0.64 µm (0.5 km) record cannot be read (PyPies
+  returns nothing); Meso sectors work. Full disk records are tiles, and channels of one scan reach EDEX minutes apart, so
+  RGB times are the scans every needed channel has.
+- `PTyp` codes: 79 rain, 89 snow, 80 sleet, 71 freezing rain, 47 rain/snow, 183-188 mixes including sleet or freezing
+  rain, 0 none. MRMS `PrecipType`: 1 warm and 10 cold stratiform rain, 6 convective, 7 rain with hail, 3 snow, 91/96
+  tropical, -3 no coverage.
+- The VAD Wind Profile (product 48) is not in the data access API's parameter list, but `GetRadarDataRecordRequest`
+  returns it; the VAD table is in each record's `ProductVals` map (altitude in hundreds of feet MSL).
+- TDWR products 180 (Z), 182 (V) and 186 (long range Z) have 150 m and 300 m gates. TDWR positions in
+  `server/tdwr_sites.json` were read from each site's EDEX radar records.
+- 1000-500 mb thickness is served directly as `GH` at level `1000.0_500.0MB`. RAP's sea-level pressure is `MMSP`;
+  HRRR, NAM and AIGFS use `PMSL`, GFS and RRFS `EMSP`. HRRR and GFS keep only the last two analyses.
 - NAM12 and NAM40 stopped updating on 2026-11-03. Data over 36 hours old is labelled `[OLD DATA]`.
 - Failing inside the public server: 0.5 km GOES CONUS channel 2, MRMS 0.5 km grids, shear and helicity fields for most
   models (missing `gridslice` module), and `radar_spatial`. Radar sites come from `server/nexrad_sites.json` (Iowa

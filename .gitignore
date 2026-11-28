@@ -3,3 +3,4 @@ node_modules/
 web/dist/
 server/cache/
 __pycache__/
+.env

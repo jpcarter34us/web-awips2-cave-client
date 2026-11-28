@@ -13,6 +13,9 @@ from shapely.geometry import box
 from dynamicserialize.dstypes.com.raytheon.uf.common.dataplugin.radar.request import GetRadarDataRecordRequest
 import edex
 import derive
+import xsect
+import noaa
+import rgb
 
 ROOT = Path(__file__).resolve().parent
 CACHE = ROOT / "cache"
@@ -43,6 +46,44 @@ def prune():
 
 prune()
 _writes = 0
+# Each worker process has its own metadata cache; a purge stamps this file so all of them drop it.
+PURGED = CACHE / "purged.stamp"
+_seen_purge = PURGED.stat().st_mtime if PURGED.exists() else 0.0
+
+
+@app.middleware("http")
+async def follow_purge(request: Request, call_next):
+    global _seen_purge
+    try:
+        m = PURGED.stat().st_mtime
+    except FileNotFoundError:
+        m = 0.0
+    if m > _seen_purge:
+        _seen_purge = m
+        with edex.cache.g:
+            edex.cache.d.clear()
+    return await call_next(request)
+
+
+def cache_stats():
+    fs = list(CACHE.glob("*.bin"))
+    return {"files": len(fs), "mb": round(sum(f.stat().st_size for f in fs) / 1e6, 1), "limit_mb": MAX_CACHE // 1_000_000}
+
+
+@app.get("/api/cache")
+def cache_info():
+    return cache_stats()
+
+
+@app.post("/api/cache/purge")
+def cache_purge():
+    """Drop decoded frames and cached EDEX metadata. Shared by everyone using this gateway."""
+    for f in CACHE.glob("*.bin"):
+        f.unlink(missing_ok=True)
+    for f in CACHE.glob("*.tmp"):
+        f.unlink(missing_ok=True)
+    PURGED.write_text(str(time.time()))
+    return cache_stats()
 
 
 def cached_bin(key, fn):
@@ -151,6 +192,55 @@ def grid_data(model: str, param: str, level: str, ref: int, fcst: int, maxdim: i
     return cached_bin(("grid", edex.HOST, model, param, level, ref, fcst, maxdim), go)
 
 
+# Precipitation type. Model PTyp (AWIPS, from the CRAIN/CSNOW/CICEP/CFRZR flags) and the MRMS surface
+# precip flag become classes 1-7; each class has 32 shades, so the browser value is class*32 + shade.
+PT_MODEL = {79: 1, 89: 2, 80: 3, 71: 4, 47: 5, 183: 6, 184: 6, 185: 6, 186: 6, 187: 6, 188: 6}
+# MRMS: 1 warm stratiform rain, 3 snow, 6 convective, 7 rain with hail, 10 cold stratiform, 91/96 tropical.
+PT_MRMS = {1: (1, 12), 10: (1, 12), 91: (1, 16), 6: (1, 28), 96: (1, 28), 3: (2, 18), 7: (7, 24)}
+
+
+def _grid_at(model, param, levels, ref, fcst):
+    for lv in levels:
+        if param in edex.params("grid", model) and lv in [str(x) for x in edex.levels("grid", model, param)]:
+            t = edex.find_time(edex.times("grid", model, param, lv), ref, fcst)
+            if edex.ref_ms(t) != ref or edex.fcst_s(t) != fcst:
+                return None
+            gs = edex.dal().getGridData(edex.request("grid", model, (param,), (edex.level("grid", model, param, lv),)), [t])
+            return gs[0] if gs else None
+    return None
+
+
+@app.get("/api/grid/ptype")
+def grid_ptype(model: str, ref: int, fcst: int = 0, shade: int = 1, maxdim: int = Query(2200, le=4000, ge=16)):
+    def go():
+        mrms = model.startswith("MRMS")
+        g = _grid_at(model, "PrecipType" if mrms else "PTyp", ["0.0FH", "0.0SFC"], ref, fcst)
+        if g is None:
+            raise KeyError("EDEX has no precipitation type at this time")
+        a = np.nan_to_num(np.asarray(g.getRawData(), dtype="f4"), nan=0).round().astype(int)
+        cls = np.zeros(a.shape, "i4")
+        bins = np.full(a.shape, 20, "i4")
+        for code, v in (PT_MRMS if mrms else PT_MODEL).items():
+            k = a == code
+            if mrms:
+                cls[k], bins[k] = v
+            else:
+                cls[k] = v
+        shaded = False
+        if shade and not mrms:
+            z = _grid_at(model, "CXR", ["0.0EA"], ref, fcst) or _grid_at(model, "REFC", ["0.0EA"], ref, fcst)
+            if z is not None:
+                zz = np.asarray(z.getRawData(), dtype="f4")
+                if zz.shape == a.shape:
+                    bins = np.where(np.isfinite(zz), np.clip((zz - 5) / 50 * 31, 0, 31), 4).astype("i4")
+                    shaded = True
+        out = np.where(cls > 0, cls * 32 + bins, np.nan).astype("f4")
+        o, geo = decimate(out, edex.grid_geometry(g), maxdim)
+        b = quantize(o, {"kind": "grid", "unit": "", "shaded": shaded, **geo})
+        return b
+    return cached_bin(("ptype", 1, edex.HOST, model, ref, fcst, shade, maxdim), go)
+
+
 # ---------------------------------------------------------------- satellite
 @app.get("/api/sat/sectors")
 def sat_sectors():
@@ -177,6 +267,24 @@ def sat_data(sector: str, param: str, ref: int, maxdim: int = Query(2500, le=400
         a, geo = decimate(gs[0].getRawData(), edex.grid_geometry(gs[0]), maxdim)
         return quantize(a, {"kind": "sat", "unit": str(gs[0].getUnit()), **geo})
     return cached_bin(("sat", edex.HOST, sector, param, ref, maxdim), go)
+
+
+@app.get("/api/sat/rgb/times")
+def sat_rgb_times(sector: str, rgb_name: str = Query(..., alias="rgb")):
+    if rgb_name not in rgb.RECIPES:
+        raise KeyError("unknown RGB")
+    return [[edex.ref_ms(t), 0] for t in rgb.times(sector, rgb_name)]
+
+
+@app.get("/api/sat/rgb/data")
+def sat_rgb_data(sector: str, ref: int, rgb_name: str = Query(..., alias="rgb"), maxdim: int = Query(2000, le=4000, ge=16)):
+    """RGBA bytes on the satellite's own grid; alpha 0 where a channel is missing."""
+    if rgb_name not in rgb.RECIPES:
+        raise KeyError("unknown RGB")
+    def go():
+        a, geo = rgb.composite(sector, rgb_name, ref, maxdim)
+        return pack({"kind": "rgb", **geo}, a)
+    return cached_bin(("rgb", 1, edex.HOST, sector, rgb_name, ref, maxdim), go)
 
 
 # ---------------------------------------------------------------- radar
@@ -211,6 +319,27 @@ def radar_data(icao: str, code: int, tilt: float, ref: int):
 
 
 # ---------------------------------------------------------------- points
+@app.get("/api/radar/vwp")
+def radar_vwp(icao: str):
+    return edex.cache.get(("vwp", icao), 60, lambda: derive.vwp(icao))
+
+
+# SPC and WPC products EDEX lacks come from NOAA's public services (see noaa.py).
+@app.get("/api/spc/outlook")
+def spc_outlook(day: int = Query(1, ge=1, le=3), kind: str = "cat"):
+    return noaa.spc_outlook(day, kind)
+
+
+@app.get("/api/spc/md")
+def spc_md():
+    return noaa.spc_md()
+
+
+@app.get("/api/wpc/fronts")
+def wpc_fronts():
+    return noaa.wpc_fronts()
+
+
 @app.get("/api/obs")
 def obs(t: int):
     t = t // 300000 * 300000
@@ -245,6 +374,12 @@ def raob_times(station: str):
     return sorted({edex.ref_ms(t) for t in edex.times("bufrua", station, "staName")})
 
 
+@app.get("/api/raob/plot")
+def raob_plot(t: int):
+    t = t // 21600000 * 21600000   # synoptic hours
+    return edex.cache.get(("raobplot", t), 600, lambda: derive.raob_plot(t))
+
+
 @app.get("/api/raob/data")
 def raob(station: str, ref: int):
     return edex.cache.get(("raob", station, ref), 300, lambda: derive.raob(station, ref))
@@ -254,6 +389,22 @@ def raob(station: str, ref: int):
 def model_sounding(model: str, lat: float, lon: float, ref: int = 0, fcst: int = 0):
     k = ("ms", model, round(lat, 2), round(lon, 2), ref, fcst)
     return edex.cache.get(k, 1800, lambda: derive.model_sounding(model, lat, lon, ref, fcst))
+
+
+@app.get("/api/xsect")
+def cross_section(model: str, lat1: float, lon1: float, lat2: float, lon2: float, ref: int, fcst: int):
+    a = [round(x, 2) for x in (lat1, lon1, lat2, lon2)]
+    key = ("xs1", edex.HOST, model, *a, ref, fcst)
+    go = lambda: xsect.build(model, *a, ref, fcst, pack)
+    if time.time() * 1000 - ref > 5 * 3600e3:
+        return cached_bin(key, go)
+    # Recent runs may still be arriving, so a gap must not be kept for good.
+    return Response(edex.cache.get(key, 600, go), media_type="application/octet-stream", headers={"Cache-Control": "max-age=300"})
+
+
+@app.get("/api/wfos")
+def wfos():
+    return edex.cache.get(("wfos",), 1e9, lambda: derive.wfos(CACHE))
 
 
 # ---------------------------------------------------------------- maps

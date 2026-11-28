@@ -21,9 +21,13 @@ export const SCALES: Scale[] = [
   { name: 'GOES East Full Disk', proj: () => azimuthal('ae', -75, 0), lon: -75, lat: 0, km: 15000 },
   { name: 'Pacific', proj: () => mercator(-160, 20), lon: -160, lat: 25, km: 14000 },
 ];
+/** Panel layouts: panel count, columns, label. */
+export const LAYOUTS: [number, number, string][] = [[1, 1, 'Single panel'], [2, 2, 'Two panels (1x2)'], [4, 2, 'Four panels (2x2)'], [6, 3, 'Six panels (2x3)'], [9, 3, 'Nine panels (3x3)'], [16, 4, 'Sixteen panels (4x4)'], [36, 6, 'Thirty-six panels (6x6)']];
 export const localScale = (name: string, lon: number, lat: number, km = 520): Scale => ({ name, proj: () => azimuthal('st', lon, lat), lon, lat, km });
 
-/** One editor pane: 1, 2 or 4 synchronized map panels with a shared loop. */
+/** An interactive overlay; the first whose down() returns true owns the drag. */
+export interface Tool { draw(s: Scene): void; down(e: PointerEvent, ll: XY, px: XY): boolean; move(e: PointerEvent, ll: XY, px: XY): void; up(): void }
+/** One editor pane: 1 to 36 synchronized map panels (see LAYOUTS) with a shared loop. */
 export class Display {
   el = document.createElement('div'); private cv = document.createElement('canvas'); private ov = document.createElement('canvas');
   private leg = document.createElement('div'); private bar = document.createElement('div');
@@ -31,9 +35,9 @@ export class Display {
   res: Resource[] = []; panels = 1; loadPanel = -1; frames: Entry[] = []; idx = 0; nFrames = 12; mode: LoadMode = 'Valid time seq';
   looping = false; fwd = 5; firstDwell = .7; lastDwell = 1.2; private acc = 0; legendMode: 'products' | 'simple' | 'maps' = 'products';
   sampling = false; mouse: XY | null = null; private dirty = true; private last = 0; private dpr = 1; onChange = () => { }; onStatus = (_: string) => { };
-  tool: null | { draw(s: Scene): void; down(e: PointerEvent, ll: XY, px: XY): boolean; move(e: PointerEvent, ll: XY, px: XY): void; up(): void } = null;
+  tools: Tool[] = []; private active: Tool | null = null;
   onLegendMenu: (r: Resource, x: number, y: number) => void = () => { }; onMapMenu: (x: number, y: number, panel: number, ll: XY) => void = () => { }; interactive = true;
-  onPoint: ((lon: number, lat: number) => void) | null = null;
+  onPoint: ((lon: number, lat: number, px: XY) => void) | null = null;
   constructor(public name: string) {
     this.el.className = 'display'; this.leg.className = 'legends'; this.bar.className = 'cbars'; this.ov.className = 'overlay';
     this.el.append(this.cv, this.ov, this.bar, this.leg); this.gl = new GL(this.cv);
@@ -41,16 +45,27 @@ export class Display {
     new ResizeObserver(() => this.resize()).observe(this.el);
     const tick = (t: number) => { this.step(t); requestAnimationFrame(tick); }; requestAnimationFrame(tick);
   }
-  get base() { const c = this.res.filter(r => r.kind !== 'map' && r.entries.length > 0 && !r.error); return c.find(r => !('filter' in r)) ?? c[0]; } // warnings never set the time base
+  /** Product chosen as the time match basis; null means automatic (the first product loaded). */
+  timeBase: Resource | null = null;
+  get base() {
+    const ok = (r: Resource) => r.kind !== 'map' && r.entries.length > 0 && !r.error;
+    if (this.timeBase && this.res.includes(this.timeBase) && ok(this.timeBase)) return this.timeBase;
+    const c = this.res.filter(ok); return c.find(r => !r.timeless) ?? c[0]; // overlays such as warnings never set the time base on their own
+  }
+  /** Lazy matching: other products hold their latest frame at or before the loop time instead of blanking. */
+  lazy = false;
+  setBase(r: Resource | null) { this.timeBase = r; this.rebuild(true); }
   redraw = () => { this.dirty = true; };
   setScale(s: Scale) {
     const old = this.proj?.key; this.scale = s; this.proj = s.proj(); if (old !== this.proj.key) this.res.forEach(r => r.reproject(this.gl));
     [this.cx, this.cy] = this.proj.fwd(s.lon, s.lat); this.fit(); this.redraw(); this.onChange();
   }
   private rects() {
-    const w = this.el.clientWidth, h = this.el.clientHeight, n = this.panels, W = n === 1 ? w : w / 2, H = n === 4 ? h / 2 : h;
-    return Array.from({ length: n }, (_, i) => ({ x: (i % 2) * W, y: Math.floor(i / 2) * H, w: W, h: H }));
+    const w = this.el.clientWidth, h = this.el.clientHeight, n = this.panels, cols = LAYOUTS.find(l => l[0] === n)?.[1] ?? Math.ceil(Math.sqrt(n)), rows = Math.ceil(n / cols), W = w / cols, H = h / rows;
+    return Array.from({ length: n }, (_, i) => ({ x: (i % cols) * W, y: Math.floor(i / cols) * H, w: W, h: H }));
   }
+  /** Centre and width of the current view (first panel). */
+  viewNow() { const [lon, lat] = this.proj.inv(this.cx, this.cy); return { lon, lat, km: Math.round(this.mpp * this.rects()[0].w / 1000) }; }
   fit() { const r = this.rects()[0]; if (r.w > 0 && r.h > 0) this.mpp = Math.max(this.scale.km * 1000 / r.w, this.scale.km * 620 / r.h); }
   private resize() {
     const first = this.cv.width < 10 || !this.cv.dataset.ready; this.dpr = Math.min(2, devicePixelRatio || 1);
@@ -59,14 +74,14 @@ export class Display {
     if (first) { this.cv.dataset.ready = '1'; this.fit(); } else this.mpp *= ow / w; // keep the same area when swapping panes
     this.cv.dataset.w = String(w); this.redraw();
   }
-  setPanels(n: number) { const o = this.rects()[0].w; this.panels = n; this.loadPanel = -1; this.mpp *= o / this.rects()[0].w; this.redraw(); this.onChange(); }
+  setPanels(n: number) { const o = this.rects()[0].w; this.panels = n; this.el.classList.toggle('dense', n >= 9); this.loadPanel = -1; this.mpp *= o / this.rects()[0].w; this.redraw(); this.onChange(); }
   // ------------------------------------------------------------ resources
   async add(r: Resource) {
     if (r.kind === 'map') { const i = this.res.findIndex(x => x.kind !== 'map'); this.res.splice(i < 0 ? this.res.length : i, 0, r); }
     else { r.panel = this.panels > 1 ? this.loadPanel : -1; if (r.kind === 'graphic') r.color = this.nextColor(r); this.res.push(r); r.mode = this.mode; }
     this.redraw(); this.onChange(); await this.refreshOne(r, true);
   }
-  private nextColor(r: Resource) { if ('filter' in r) return '#ffffff'; const used = new Set(this.res.filter(x => x.kind === 'graphic').map(x => x.color)); return COLORS.find(c => !used.has(c)) ?? COLORS[0]; }
+  private nextColor(r: Resource) { if (r.timeless) return r.color; const used = new Set(this.res.filter(x => x.kind === 'graphic').map(x => x.color)); return COLORS.find(c => !used.has(c)) ?? COLORS[0]; }
   private async refreshOne(r: Resource, isNew = false) {
     await r.refresh(this.nFrames, this.frames[this.idx]?.valid);
     if (!this.res.includes(r)) return;
@@ -82,7 +97,7 @@ export class Display {
     else { const i = cur ? this.frames.findIndex(f => f.ref === cur.ref && f.fcst === cur.fcst) : -1; this.idx = i >= 0 ? i : Math.min(this.idx, Math.max(0, this.frames.length - 1)); }
     this.redraw(); this.onChange();
   }
-  remove(r: Resource) { const b = this.base; r.dispose(this.gl); this.res = this.res.filter(x => x !== r); if (b === r) this.rebuild(true); this.redraw(); this.onChange(); }
+  remove(r: Resource) { const b = this.base; if (r === this.timeBase) this.timeBase = null; r.dispose(this.gl); this.res = this.res.filter(x => x !== r); if (b === r) this.rebuild(true); this.redraw(); this.onChange(); }
   clear(which: 'all' | 'graphics' = 'all') { for (const r of this.res.filter(r => r.kind !== 'map' && (which === 'all' || r.kind === 'graphic'))) this.remove(r); if (!this.frames.length) this.looping = false; }
   async setMode(m: LoadMode) { this.mode = m; this.onChange(); }
   async setFrames(n: number) { this.nFrames = n; await this.refreshAll(); this.rebuild(); }
@@ -91,7 +106,12 @@ export class Display {
   /** Time matching against the frame's valid time. */
   entryFor(r: Resource): Entry | undefined {
     if (r.kind === 'map') return r.entries[0]; const f = this.frames[this.idx]; if (!f || !r.entries.length) return r === this.base ? undefined : r.entries[r.entries.length - 1];
-    if (r === this.base) return f; if ('filter' in r) return r.entries[0];
+    if (r === this.base) return f; if (r.timeless) return r.entries[0];
+    if (this.lazy) {
+      let held: Entry | undefined, near = r.entries[0];
+      for (const e of r.entries) { if (e.valid <= f.valid && (!held || e.valid > held.valid)) held = e; if (Math.abs(e.valid - f.valid) < Math.abs(near.valid - f.valid)) near = e; }
+      return held ?? near; // nothing earlier yet: show the nearest, even if newer
+    }
     const gaps = r.entries.slice(1).map((e, i) => Math.abs(e.valid - r.entries[i].valid)), gap = gaps.length ? Math.min(...gaps) : 3600e3;
     let best: Entry | undefined, bd = Math.max(10 * 60e3, gap * .75); for (const e of r.entries) { const d = Math.abs(e.valid - f.valid); if (d < bd) { bd = d; best = e; } }
     return best;
@@ -119,6 +139,8 @@ export class Display {
   // ------------------------------------------------------------ drawing
   px2m(x: number, y: number, p: { x: number; y: number; w: number; h: number }): XY { return [this.cx + (x - p.x - p.w / 2) * this.mpp, this.cy - (y - p.y - p.h / 2) * this.mpp]; }
   panelAt(x: number, y: number) { return Math.max(0, this.rects().findIndex(r => x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h)); }
+  /** Screen position of a point in the panel under px. */
+  toPx(lon: number, lat: number, px: XY): XY { const r = this.rects()[this.panelAt(...px)], q = this.proj.fwd(lon, lat); return [r.x + r.w / 2 + (q[0] - this.cx) / this.mpp, r.y + r.h / 2 - (q[1] - this.cy) / this.mpp]; }
   llAt(x: number, y: number): XY { return this.proj.inv(...this.px2m(x, y, this.rects()[this.panelAt(x, y)])); }
   private draw() {
     this.preload(); const g = this.gl.g, d = this.dpr, H = this.cv.height, c = this.ov.getContext('2d')!;
@@ -137,7 +159,7 @@ export class Display {
       list.sort((a, b) => rank(a.q) - rank(b.q));
       c.save(); c.beginPath(); c.rect(r.x, r.y, r.w, r.h); c.clip();
       for (const o of list) try { o.q.drawGL(s, o.p, o.e!); o.q.drawOverlay(s, o.p, o.e!); } catch (e) { o.q.error = (e as Error).message; console.error(o.q.name, e); }
-      this.tool?.draw(s);
+      for (const t of this.tools) t.draw(s);
       if (this.mouse && this.interactive) this.drawCursor(c, r, pi, list, s);
       c.restore();
       if (this.panels > 1) { c.strokeStyle = '#666'; c.lineWidth = 1; c.strokeRect(r.x + .5, r.y + .5, r.w - 1, r.h - 1); if (this.loadPanel === pi) { c.fillStyle = '#ff0'; c.font = 'bold 18px system-ui'; c.textAlign = 'left'; c.textBaseline = 'alphabetic'; c.fillText('L', r.x + 8, r.y + r.h - 10); } }
@@ -162,7 +184,7 @@ export class Display {
       else if (this.legendMode === 'products') for (const r of mine.filter(r => r.kind !== 'map')) {
         const e = this.entryFor(r), err = r.error || r.errorFor(e);
         const t = err ? `${r.legend()}: ${err}` : !r.entries.length ? `${r.name}: loading times...` : !e ? `${r.name} No Data at this time` : r.payload(e) === undefined ? `${r.legend(e)} loading...` : r.legend(e);
-        rows.push({ pi, r, t: t + (r.stale() ? '  [OLD DATA]' : ''), col: err || r.stale() ? '#ff8c3a' : r.kind === 'image' ? '#ffffff' : r.color, off: !r.visible });
+        rows.push({ pi, r, t: t + (r.stale() ? '  [OLD DATA]' : '') + (r === this.timeBase ? '  [time basis]' : ''), col: err || r.stale() ? '#ff8c3a' : r.kind === 'image' ? '#ffffff' : r.color, off: !r.visible });
       } else if (this.frames[this.idx]) rows.push({ pi, t: zlabel(this.frames[this.idx].valid), col: '#ffffff' });
     });
     const key = JSON.stringify([rows.map(r => [r.pi, r.r?.id, r.t, r.col, r.off]), rects]); if (key === this.legKey) return; this.legKey = key;
@@ -180,6 +202,13 @@ export class Display {
   private colorbar(r: { x: number; y: number; w: number }, pi: number): HTMLElement | null {
     const img = [...this.res].reverse().find(q => q.kind === 'image' && q.visible && q.style && (q.panel < 0 || q.panel === pi)); if (!img?.style || !this.interactive) return null;
     const st = img.style, W = Math.min(r.w - 20, 520), cm = cmapBytes(st.cmap), c = document.createElement('canvas'); c.className = 'cbar'; c.width = W * 2; c.height = 48; c.style.width = W + 'px';
+    if (img.barCats) { // categories: each class's shades in its own segment, named
+      const g = c.getContext('2d')!, n = img.barCats.length, sw = W / n; g.scale(2, 1);
+      img.barCats.forEach(([i0], k) => { for (let x = 0; x < sw; x++) { const i = (i0 + Math.floor(x / sw * 32)) * 4; g.fillStyle = `rgb(${cm[i]},${cm[i + 1]},${cm[i + 2]})`; g.fillRect(k * sw + x, 0, 1.2, 48); } });
+      g.setTransform(2, 0, 0, 2, 0, 0); g.font = '600 10px system-ui'; g.textAlign = 'center'; g.textBaseline = 'middle';
+      img.barCats.forEach(([, t], k) => { g.lineWidth = 3; g.strokeStyle = '#000'; g.strokeText(t, (k + .5) * sw, 12); g.fillStyle = '#fff'; g.fillText(t, (k + .5) * sw, 12); });
+      c.style.left = r.x + 8 + 'px'; c.style.top = r.y + 6 + 'px'; return c;
+    }
     const g = c.getContext('2d')!; g.scale(2, 1); for (let x = 0; x < W; x++) { const i = Math.floor(x / W * 256) * 4; g.fillStyle = `rgba(${cm[i]},${cm[i + 1]},${cm[i + 2]},${cm[i + 3] / 255})`; g.fillRect(x, 0, 1.2, 48); }
     g.setTransform(2, 0, 0, 2, 0, 0); g.font = '600 10px system-ui'; g.textAlign = 'center'; g.textBaseline = 'middle'; const n = Math.max(3, Math.floor(W / 65));
     for (let i = 0; i < n; i++) { const f = (i + .5) / n, v = st.min + f * (st.max - st.min), t = Math.abs(st.max - st.min) > 20 ? v.toFixed(0) : v.toFixed(Math.max(1, st.dec)); g.lineWidth = 3; g.strokeStyle = '#000'; g.strokeText(t, f * W, 12); g.fillStyle = '#fff'; g.fillText(t, f * W, 12); }
@@ -187,25 +216,25 @@ export class Display {
   }
   // ------------------------------------------------------------ input
   private wire() {
-    let drag: { x: number; y: number; moved: boolean } | null = null, toolDrag = false, hold = 0, rdown: XY | null = null;
+    let drag: { x: number; y: number; moved: boolean } | null = null, hold = 0, rdown: XY | null = null;
     const pos = (e: MouseEvent): XY => { const b = this.ov.getBoundingClientRect(); return [(e.clientX - b.left), e.clientY - b.top]; };
     this.ov.addEventListener('contextmenu', e => e.preventDefault());
     this.ov.addEventListener('pointerdown', e => {
       if (!this.interactive) return; const p = pos(e); this.ov.setPointerCapture(e.pointerId); (document.activeElement as HTMLElement)?.blur?.();
       if (e.button === 2) { rdown = p; hold = window.setTimeout(() => { hold = 0; rdown = null; this.onMapMenu(e.clientX, e.clientY, this.panelAt(...p), this.llAt(...p)); }, 320); return; }
-      if (e.button === 0 && this.tool?.down(e, this.llAt(...p), p)) { toolDrag = true; this.redraw(); return; }
+      if (e.button === 0 && (this.active = this.tools.find(t => t.down(e, this.llAt(...p), p)) ?? null)) { this.redraw(); return; }
       drag = { x: p[0], y: p[1], moved: false };
     });
     this.ov.addEventListener('pointermove', e => {
       if (!this.interactive) return; const p = pos(e); this.mouse = p; const ll = this.llAt(...p); this.onHover(ll);
-      if (toolDrag) this.tool?.move(e, ll, p);
+      if (this.active) this.active.move(e, ll, p);
       else if (drag) { if (!drag.moved && Math.hypot(p[0] - drag.x, p[1] - drag.y) < 4) return; drag.moved = true; this.cx -= (p[0] - drag.x) * this.mpp; this.cy += (p[1] - drag.y) * this.mpp; drag.x = p[0]; drag.y = p[1]; }
-      if (drag || toolDrag || this.sampling || this.panels > 1 || this.tool) this.redraw();
+      if (drag || this.active || this.sampling || this.panels > 1 || this.tools.length) this.redraw();
     });
     this.ov.addEventListener('pointerup', e => {
       if (hold) { clearTimeout(hold); hold = 0; if (rdown && e.button === 2) { const o = ['products', 'simple', 'maps'] as const; this.legendMode = o[(o.indexOf(this.legendMode) + 1) % 3]; this.redraw(); this.onChange(); } rdown = null; }
-      if (toolDrag) { toolDrag = false; this.tool?.up(); this.redraw(); }
-      else if (drag && !drag.moved && e.button === 0 && this.onPoint) { const ll = this.llAt(...pos(e)); if (Number.isFinite(ll[0])) this.onPoint(...ll); }
+      if (this.active) { this.active.up(); this.active = null; this.redraw(); }
+      else if (drag && !drag.moved && e.button === 0 && this.onPoint) { const p = pos(e), ll = this.llAt(...p); if (Number.isFinite(ll[0])) this.onPoint(ll[0], ll[1], p); }
       drag = null;
     });
     this.ov.addEventListener('pointerleave', () => { this.mouse = null; this.redraw(); this.onHover(null); });

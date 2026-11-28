@@ -95,12 +95,12 @@ export function geos(lon0: number, h: number, a = 6378137, b = 6356752.31414, sw
 }
 export interface Crs { name: string; params: Record<string, number>; a: number; rf: number }
 export function fromCrs(c: Crs): Proj {
-  const p = c.params, r = p.semi_major ?? R, lo = p.central_meridian ?? 0, la = p.latitude_of_origin ?? 0;
+  const p = Object.fromEntries(Object.entries(c.params).map(([k, v]) => [k.toLowerCase(), v])) as Record<string, number>, r = p.semi_major ?? R, lo = p.central_meridian ?? 0, la = p.latitude_of_origin ?? 0;
   const k = p.scale_factor ?? 1, fe = p.false_easting ?? 0, fn = p.false_northing ?? 0, n = c.name.toLowerCase();
   if (n.includes('lambert_conformal')) return lcc(lo, la, p.standard_parallel_1 ?? la, p.standard_parallel_2 ?? p.standard_parallel_1 ?? la, r, k, fe, fn);
   if (n.includes('geostationary')) return geos(lo, p.orbital_height, p.semi_major ?? c.a, p.semi_minor ?? 6356752.31414);
   if (n.includes('stereo')) {
-    if (n.includes('polar') || Math.abs(la) === 90 || n.startsWith('stereographic_north')) return polar(lo, p.standard_parallel_1 ?? p.latitude_true_scale ?? la ?? 60, r, k, fe, fn);
+    if (n.includes('polar') || Math.abs(la) === 90 || n.startsWith('stereographic_north')) return polar(lo, p.standard_parallel_1 ?? p.latitude_true_scale ?? (la || 60), r, k, fe, fn);
     return azimuthal('st', lo, la, r, k, fe, fn);
   }
   if (n.includes('mercator')) return mercator(lo, p.standard_parallel_1 ?? la, r, k, fe, fn);

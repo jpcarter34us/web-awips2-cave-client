@@ -1,5 +1,5 @@
 """Datatype-specific decoding: radar records, obs, warnings, soundings, maps."""
-import json, math, struct, time
+import json, math, struct, sys, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import numpy as np
@@ -12,10 +12,16 @@ now = lambda: int(time.time() * 1000)
 # ---------------------------------------------------------------- radar
 def radar_sites(cache):
     """EDEX's radar_spatial factory errors server-side, so site positions come
-    from a bundled list, limited to the radars this EDEX actually carries."""
-    pos = {x["id"][-3:]: x for x in json.loads((Path(__file__).parent / "nexrad_sites.json").read_text())}
+    from bundled lists, limited to the radars this EDEX actually carries.
+    TDWR positions were read from each site's own EDEX radar records."""
+    here = Path(__file__).parent
+    pos = {x["id"][-3:]: x for x in json.loads((here / "nexrad_sites.json").read_text())}
+    tdwr = {x["id"]: x for x in json.loads((here / "tdwr_sites.json").read_text())}
     out = []
     for i in edex.locations("radar"):
+        if i in tdwr:
+            out.append({**tdwr[i], "tdwr": True})
+            continue
         x = pos.get(i[-3:])
         if x and (i[0] in "kpr" or i == "tjua"):
             out.append({**x, "id": i})
@@ -51,7 +57,7 @@ def pack_radar(rec, icao, code, pack):
         lut = [None, None] + [(i & 127) / 1 - 2 for i in range(2, 256)]
     elif code in (165, 177):
         scale, offset, first = 1.0, 0.0, 10
-    elif code in (153, 154, 94, 99, 32, 155, 182, 195, 180):  # tenths
+    elif code in (153, 154, 94, 99, 32, 155, 182, 195, 180, 186):  # tenths
         mn, inc = sgn(th[0]) / 10, sgn(th[1]) / 10
         scale, offset, first = inc, mn - 2 * inc, 2
     else:  # 16-level products: threshold table
@@ -61,7 +67,7 @@ def pack_radar(rec, icao, code, pack):
             lut.append(None if v & 0x8000 else (-x if v & 0x0100 else x))
     ms_to_kt = code in (154, 99, 182)
     k = 1.94384 if ms_to_kt else 1
-    unit = {153: "dBZ", 94: "dBZ", 195: "dBZ", 32: "dBZ", 37: "dBZ", 154: "kt", 99: "kt", 56: "kt", 159: "dB",
+    unit = {153: "dBZ", 180: "dBZ", 186: "dBZ", 182: "kt", 94: "dBZ", 195: "dBZ", 32: "dBZ", 37: "dBZ", 154: "kt", 99: "kt", 56: "kt", 159: "dB",
             163: "deg/km", 134: "kg/m2", 135: "kft", 155: "m/s", 170: "in", 172: "in"}.get(code, "")
     if code in (170, 172, 173):   # hundredths of an inch
         scale, offset = scale / 100, offset / 100
@@ -72,7 +78,7 @@ def pack_radar(rec, icao, code, pack):
         ang = np.asarray(parts["Angles"].retrieveDataObject(), dtype="<f4")
         nr, ng = sizes if sizes[0] == ang.size else sizes[::-1]
         gate = {153: 250, 154: 250, 155: 250, 159: 250, 161: 250, 163: 250, 165: 250, 177: 250, 176: 250, 170: 250,
-                172: 250, 173: 250, 94: 1000, 99: 250, 32: 1000, 56: 1000, 134: 1000, 135: 1000}.get(code, 1000)
+                172: 250, 173: 250, 180: 150, 182: 150, 186: 300, 94: 1000, 99: 250, 32: 1000, 56: 1000, 134: 1000, 135: 1000}.get(code, 1000)
         h.update(mode="radial", nr=int(nr), ng=int(ng), gate=gate)
         return pack(h, ang, data)
     n = sizes[0]
@@ -116,6 +122,19 @@ WP = ("phensig", "act", "etn", "issuetime", "starttime", "endtime", "xxxid", "vt
 _wrec, _wtime = {}, {}   # DataTime string -> records / fetch time
 
 
+def _pack_rings(g):
+    """Rings as JSON text. Nested float lists cost gigabytes over thousands of
+    zone segments, and the same zone outline recurs in many products."""
+    if g is None or g.is_empty:
+        return ""
+    import shapely
+    n = shapely.get_num_coordinates(g)
+    if n > 150:      # zone outlines; storm-based polygons are far smaller
+        g = g.simplify(0.01)
+    t = json.dumps(rings(g), separators=(",", ":"))
+    return sys.intern(t)
+
+
 def _fetch_warn(ts):
     try:
         got = {str(t): [] for t in ts}
@@ -129,7 +148,7 @@ def _fetch_warn(ts):
             got.setdefault(str(x.getDataTime()), []).append(
                 {"office": s("xxxid"), "phensig": s("phensig"), "etn": s("etn"), "act": s("act"), "issue": issue, "start": st,
                  "end": en, "ref": edex.ref_ms(x.getDataTime()), "vtec": s("vtecstr"), "ugc": s("ugczones"),
-                 "rings": rings(g.simplify(0.01) if g is not None and g.geom_type == "MultiPolygon" else g)})
+                 "rings": _pack_rings(g)})
         return got
     except Exception:
         edex.reset()
@@ -173,7 +192,7 @@ def warnings():
         for r in sorted(rs, key=lambda r: r["issue"]):
             last[r["ugc"]] = r
         newest = max(r["issue"] for r in rs)
-        out += [r for r in last.values() if r["issue"] == newest and r["phensig"] and r["act"] not in ("CAN", "EXP", "UPG")
+        out += [{**r, "rings": json.loads(r["rings"])} for r in last.values() if r["issue"] == newest and r["phensig"] and r["act"] not in ("CAN", "EXP", "UPG")
                 and r["end"] > n and r["rings"]]
     return {"complete": _wstate["complete"], "items": out}
 
@@ -262,6 +281,43 @@ def raob(station, ref):
         out.append({"p": round(l[0], 1), "z": round(h, 1), "t": round(l[1], 2), "td": None if l[2] is None else round(l[2], 2),
                     "u": u, "v": v})
     return {"title": f"{name} RAOB", "ref": ref, "fcst": 0, "lon": pos and pos[0], "lat": pos and pos[1], "levels": out}
+
+
+MAN_LEVELS = (1000, 925, 850, 700, 500, 400, 300, 250, 200, 150, 100)
+STD_HT = {1000: 110, 925: 760, 850: 1460, 700: 3010, 500: 5570, 400: 7180, 300: 9160, 250: 10360, 200: 11790, 150: 13610, 100: 16180}
+
+
+def raob_plot(t):
+    """Mandatory-level RAOB data for every station launched within 3 h of synoptic time t (ms)."""
+    r = edex.request("bufrua", params=("prMan", "htMan", "tpMan", "tdMan", "wdMan", "wsMan"))
+    names = {s["id"]: s["name"] for s in edex.cache.get("raobst", 1800, raob_stations)}
+    launches = {}   # station -> {launch ms: {"pos": .., "lv": {}}}
+    for x in edex.dal().getGeometryData(r, edex.timerange(t - 3 * 3600000, t + 3 * 3600000)):
+        if "prMan" not in x.getParameters():
+            continue
+        p, g = _num(x, "prMan"), x.getGeometry()
+        if not p or g is None or (g.x == 0 and g.y == 0):
+            continue
+        mb = int(round(p / 100))
+        if mb not in MAN_LEVELS:
+            continue
+        s, tm = str(x.getLocationName()), edex.ref_ms(x.getDataTime())
+        L = launches.setdefault(s, {}).setdefault(tm, {"pos": (round(g.x, 3), round(g.y, 3)), "lv": {}})
+        T, Td, h, wd, ws = (_num(x, k) for k in ("tpMan", "tdMan", "htMan", "wdMan", "wsMan"))
+        T = round(T - 273.15, 1) if T and T > 150 else None
+        Td = round(Td - 273.15, 1) if T is not None and Td and Td > 100 else None
+        if h is not None and abs(h - STD_HT[mb]) > 300 + STD_HT[mb] * .15:
+            h = None   # garbled height (seen: 19990 m at 250 mb)
+        kt = round(ws * 1.94384) if ws is not None and wd is not None else None
+        if T is None and kt is None:
+            continue   # below ground or missing
+        L["lv"][str(mb)] = [h, T, Td, wd if kt is not None else None, kt]
+    out = []
+    for s, by in launches.items():
+        tm, L = min(by.items(), key=lambda kv: abs(kv[0] - t))
+        if L["lv"]:
+            out.append({"id": s, "name": names.get(s, ""), "t": tm, "lon": L["pos"][0], "lat": L["pos"][1], "lv": L["lv"]})
+    return {"t": t, "stations": out}
 
 
 def _w(td, p):
@@ -401,3 +457,61 @@ def map_file(name, cache):
     tmp.write_text(json.dumps(feats, separators=(",", ":")))
     tmp.replace(f)
     return f
+
+
+def wfos(cache):
+    """Forecast offices with a centre and width, from the CWA boundaries."""
+    box_, city = {}, {}
+    for f in json.loads(map_file("cwa", cache).read_text()):
+        w = f["p"].get("wfo", "").strip()[-3:]
+        if len(w) != 3 or not f["r"]:
+            continue
+        city[w] = f["p"].get("citystate", "").strip()
+        box_.setdefault(w, []).extend(f["r"])
+    out = []
+    for w, rs in box_.items():
+        xs, ys = [p[0] for r in rs for p in r], [p[1] for r in rs for p in r]
+        if max(xs) - min(xs) > 180:           # Aleutians cross the date line
+            xs = [x - 360 if x > 0 else x for x in xs]
+        lon, lat = (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
+        km = max((max(xs) - min(xs)) * 111 * math.cos(math.radians(lat)), (max(ys) - min(ys)) * 111 / 0.62)
+        out.append({"id": w, "name": city[w], "lon": round(lon if lon > -180 else lon + 360, 3), "lat": round(lat, 3), "km": round(min(4000, max(300, km * 1.5)))})
+    return sorted(out, key=lambda x: x["id"])
+
+
+def vwp(icao, hours=2.0):
+    """VAD Wind Profile (product 48) for the last few volumes.
+
+    EDEX stores the RPG's VAD table in the record's ProductVals map: one entry per
+    altitude (hundreds of feet MSL) with direction, speed and RMS error.
+    """
+    from dynamicserialize import DynamicSerializationManager as D
+    from dynamicserialize.dstypes.com.raytheon.uf.common.dataplugin.radar.request import GetRadarDataRecordRequest
+    now = int(time.time() * 1000)
+    q = GetRadarDataRecordRequest()
+    q.setRadarId(icao)
+    q.setProductCode(48)
+    q.setPrimaryElevationAngle(0.0)
+    q.setTimeRange(edex.timerange(now - int(hours * 3600e3), now))
+    recs = edex.thrift().sendRequest(q).getData() or []
+    dsm, out = D.DynamicSerializationManager(), []
+    for rec in recs:
+        parts = {h.getName(): h for h in rec.getHdf5Data()}
+        if "ProductVals" not in parts:
+            continue
+        raw = np.asarray(parts["ProductVals"].retrieveDataObject()).astype(np.int8).tobytes()
+        try:
+            vals = dsm.deserializeBytes(raw).get("VAD_TYPE", {})
+        except Exception:
+            continue
+        num = lambda v: float(v) if v not in (None, "") else None
+        levels = []
+        for k, v in vals.items():
+            if not str(k).isdigit():
+                continue
+            levels.append({"h": int(k) * 100, "dir": num(v.get("VAD_DIR")), "spd": num(v.get("VAD_SPD")), "rms": num(v.get("VAD_RMS")),
+                           "elev": num(v.get("VAD_ELEV")), "srng": num(v.get("VAD_SRNG"))})
+        t = int(rec.getDataTime().getRefTime().getTime())
+        out.append({"t": t, "levels": sorted((l for l in levels if l["dir"] is not None and l["spd"] is not None), key=lambda l: l["h"])})
+    out.sort(key=lambda x: x["t"])
+    return {"icao": icao, "lat": float(recs[-1].getLatitude()) if recs else None, "lon": float(recs[-1].getLongitude()) if recs else None, "times": out}

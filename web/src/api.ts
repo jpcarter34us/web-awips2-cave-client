@@ -27,12 +27,14 @@ export async function json<T>(path: string): Promise<T> {
   const r = await fetch('/api/' + path); if (!r.ok) await fail(r); return r.json();
 }
 const memo = new Map<string, Promise<unknown>>();
+/** Forget cached metadata (parameter, level and site lists) so it is asked for again. */
+export const clearMemo = () => memo.clear();
 export function cachedJson<T>(path: string): Promise<T> {
   let p = memo.get(path) as Promise<T> | undefined;
   if (!p) { p = json<T>(path); memo.set(path, p); p.catch(() => memo.delete(path)); }
   return p;
 }
-async function bin(path: string): Promise<{ h: any; buf: ArrayBuffer; off: number }> {
+export async function bin(path: string): Promise<{ h: any; buf: ArrayBuffer; off: number }> {
   return slot(true, async () => {
     const r = await fetch('/api/' + path); if (!r.ok) await fail(r);
     const buf = await r.arrayBuffer(), n = new DataView(buf).getUint32(0, true);

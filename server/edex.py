@@ -163,7 +163,7 @@ def timerange(a_ms, b_ms):
 def parse_wkt(w):
     """CRS WKT -> {name, params} for the browser's projection code."""
     m = re.search(r'PROJECTION\["([^"]+)"', w)
-    p = {k: float(v) for k, v in re.findall(r'PARAMETER\["([^"]+)",\s*(-?[\d.]+(?:[eE][-+]?\d+)?)\]', w)}
+    p = {k.lower(): float(v) for k, v in re.findall(r'PARAMETER\["([^"]+)",\s*(-?[\d.]+(?:[eE][-+]?\d+)?)\]', w)}
     sph = re.search(r'SPHEROID\["[^"]*",\s*([\d.]+),\s*([\d.]+)', w)
     return {"name": m.group(1) if m else "LatLon", "params": p,
             "a": float(sph.group(1)) if sph else 6371229.0,

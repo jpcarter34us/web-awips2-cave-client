@@ -21,6 +21,10 @@ void main(){
     if(w<.5) discard; k=color(a/w);
   } else { uint r=texelFetch(data,clamp(ivec2(q),ivec2(0),n-1),0).r; if(mode==0&&r==65535u) discard; k=color(float(r)); }
   if(k.a<.01) discard; o=vec4(k.rgb*bright,1.)*k.a*alpha; }`;
+/** Ready-made colour (RGB composites): alpha 0 marks missing pixels. */
+const RGB_FS = `#version 300 es
+precision highp float; in vec2 uv; out vec4 o; uniform sampler2D rgb; uniform float alpha, bright;
+void main(){ vec4 k=texture(rgb,uv); if(k.a<.01) discard; o=vec4(min(k.rgb*bright,1.),1.)*k.a*alpha; }`;
 const LINE_VS = `#version 300 es
 layout(location=0) in vec2 a; layout(location=1) in vec2 b; layout(location=2) in float d;
 uniform vec2 c; uniform vec2 s; uniform vec2 vp; uniform float w; out float edge; out float dist;
@@ -40,11 +44,11 @@ export interface Lines { vao: WebGLVertexArrayObject; n: number; buf: WebGLBuffe
 export interface ImgStyle { mode: 0 | 1; scale: number; offset: number; min: number; max: number; clipLo: number; clipHi: number; alpha: number; bright: number; smooth: boolean }
 
 export class GL {
-  g: WebGL2RenderingContext; img: WebGLProgram; line: WebGLProgram; private u = new Map<string, WebGLUniformLocation | null>();
+  g: WebGL2RenderingContext; img: WebGLProgram; line: WebGLProgram; rgb: WebGLProgram; private u = new Map<string, WebGLUniformLocation | null>();
   constructor(canvas: HTMLCanvasElement) {
     const g = canvas.getContext('webgl2', { antialias: false, alpha: false, preserveDrawingBuffer: true });
     if (!g) throw new Error('WebGL2 is required'); this.g = g;
-    this.img = this.prog(IMG_VS, IMG_FS); this.line = this.prog(LINE_VS, LINE_FS);
+    this.img = this.prog(IMG_VS, IMG_FS); this.line = this.prog(LINE_VS, LINE_FS); this.rgb = this.prog(IMG_VS, RGB_FS);
     g.enable(g.BLEND); g.blendFunc(g.ONE, g.ONE_MINUS_SRC_ALPHA);
   }
   private prog(v: string, f: string) {
@@ -57,7 +61,7 @@ export class GL {
     g.linkProgram(p); return p;
   }
   private loc(p: WebGLProgram, n: string) {
-    const k = (p === this.img ? 'i' : 'l') + n;
+    const k = (p === this.img ? 'i' : p === this.rgb ? 'r' : 'l') + n;
     if (!this.u.has(k)) this.u.set(k, this.g.getUniformLocation(p, n)); return this.u.get(k)!;
   }
   texture(w: number, h: number, d: Uint16Array | Uint8Array): WebGLTexture {
@@ -65,6 +69,11 @@ export class GL {
     if (d instanceof Uint16Array) g.texImage2D(g.TEXTURE_2D, 0, g.R16UI, w, h, 0, g.RED_INTEGER, g.UNSIGNED_SHORT, d);
     else g.texImage2D(g.TEXTURE_2D, 0, g.R8UI, w, h, 0, g.RED_INTEGER, g.UNSIGNED_BYTE, d);
     this.params(g.NEAREST); return t;
+  }
+  /** RGBA8 image, smoothed when magnified. */
+  rgbaTexture(w: number, h: number, d: Uint8Array): WebGLTexture {
+    const g = this.g, t = g.createTexture()!; g.bindTexture(g.TEXTURE_2D, t); g.pixelStorei(g.UNPACK_ALIGNMENT, 1);
+    g.texImage2D(g.TEXTURE_2D, 0, g.RGBA8, w, h, 0, g.RGBA, g.UNSIGNED_BYTE, d); this.params(g.LINEAR); return t;
   }
   lut(rgba: Uint8Array): WebGLTexture {
     const g = this.g, t = g.createTexture()!; g.bindTexture(g.TEXTURE_2D, t);
@@ -105,6 +114,12 @@ export class GL {
     g.activeTexture(g.TEXTURE1); g.bindTexture(g.TEXTURE_2D, lut); g.uniform1i(this.loc(p, 'lut'), 1); g.activeTexture(g.TEXTURE0);
     g.uniform2f(this.loc(p, 'so'), st.scale, st.offset); g.uniform2f(this.loc(p, 'rng'), st.min, st.max); g.uniform2f(this.loc(p, 'clip'), st.clipLo, st.clipHi);
     g.uniform1f(this.loc(p, 'alpha'), st.alpha); g.uniform1f(this.loc(p, 'bright'), st.bright); g.uniform1i(this.loc(p, 'mode'), st.mode); g.uniform1i(this.loc(p, 'smoothIt'), st.smooth ? 1 : 0);
+    g.bindVertexArray(m.vao); g.drawElements(g.TRIANGLES, m.n, g.UNSIGNED_INT, 0); g.bindVertexArray(null);
+  }
+  drawRGB(v: View, m: Mesh, tex: WebGLTexture, alpha: number, bright: number) {
+    const g = this.g, p = this.rgb; this.view(p, v);
+    g.activeTexture(g.TEXTURE0); g.bindTexture(g.TEXTURE_2D, tex); g.uniform1i(this.loc(p, 'rgb'), 0);
+    g.uniform1f(this.loc(p, 'alpha'), alpha); g.uniform1f(this.loc(p, 'bright'), bright);
     g.bindVertexArray(m.vao); g.drawElements(g.TRIANGLES, m.n, g.UNSIGNED_INT, 0); g.bindVertexArray(null);
   }
   drawLines(v: View, l: Lines, rgb: string, width: number, dash = 0, alpha = 1) {

@@ -1,8 +1,9 @@
-import { cachedJson, json, grid, radar, q, type Time, type Grid, type Radar, type Ob, type Warn, type Feature } from './api.ts';
+import { bin, cachedJson, json, grid, radar, q, type Geo, type Time, type Grid, type Radar, type Ob, type Warn, type Feature } from './api.ts';
 import { GL, type View, type Mesh, type Lines } from './gl.ts';
 import * as geom from './geom.ts';
+import { traceStreamlines } from './geom.ts';
 import { fromCrs, northAngle, type Proj, type XY } from './proj.ts';
-import { gridStyle, satStyle, RADAR, HYDRO, PHEN, cmapBytes, type Style } from './style.ts';
+import { gridStyle, satStyle, RADAR, HYDRO, PHEN, PTYPES, cmapBytes, cm, type Style } from './style.ts';
 
 export interface Entry { valid: number; ref: number; fcst: number }
 export type LoadMode = 'Valid time seq' | 'Latest' | 'Previous run' | 'Analysis loop' | 'Prognosis loop' | 'dProg/dt';
@@ -36,10 +37,14 @@ let uid = 0;
 export abstract class Resource {
   id = ++uid; color = '#00ff00'; visible = true; alpha = 1; bright = 1; density = 1; mag = 1; width = 1.2; panel = -1; error = '';
   entries: Entry[] = []; mode: LoadMode = 'Valid time seq';
+  /** Current-state overlays (hazards, outlooks): always shown, never the time match basis. */
+  timeless = false;
   abstract kind: 'image' | 'graphic' | 'map';
   abstract name: string;
   protected data = new Map<string, { v?: any; err?: string }>();
   style?: Required<Style>; userStyle = false;
+  /** Categorical colour bar: each entry is a class's first table index and its name. */
+  barCats?: [number, string][];
   key(e: Entry) { return `${e.ref}/${e.fcst}`; }
   abstract fetchTimes(): Promise<Time[]>;
   abstract load(e: Entry): Promise<unknown>;
@@ -131,6 +136,25 @@ export class GridImage extends ImageResource {
   sample(g: Grid, lon: number, lat: number) { return this.sampleG(g, lon, lat); }
   legend(e?: Entry) { return `${this.spec.model} ${this.spec.label}${this.style ? ` (${this.style.unit})` : ''} Img${e ? this.timeLabel(e) : ''}`; }
 }
+/** Precipitation type: model PTyp (from the categorical rain/snow/sleet/freezing rain flags) or the MRMS
+ * surface precip flag, made into classes by the gateway and shaded by composite reflectivity where the model has it. */
+export class PrecipType extends GridImage {
+  shaded = false;
+  constructor(spec: GridSpec) { super(spec); this.name = `${spec.model} ${spec.label}`; }
+  /** Model analyses (F00) carry no precipitation flags, so loops start at F01. */
+  async fetchTimes() { const t = await super.fetchTimes(); return /^MRMS/.test(this.spec.model) ? t : t.filter(x => x[1] > 0); }
+  async load(e: Entry) {
+    const mrms = /^MRMS/.test(this.spec.model), g = await grid('grid/ptype' + q({ model: this.spec.model, ref: e.ref, fcst: e.fcst, maxdim: mrms ? 3600 : 2200 }));
+    this.shaded = !!(g.h as any).shaded; this.barCats = PTYPES.slice(0, mrms ? 7 : 6).map(([n], i): [number, string] => [(i + 1) * 32, n]).filter(([, n]) => !mrms || ['Rain', 'Snow', 'Hail'].includes(n));
+    if (!this.userStyle) this.style = { unit: '', a: 1, b: 0, cmap: 'Modern/Precip Type', min: -.5, max: 255.5, step: 0, clipLo: -1e30, dec: 0, smooth: false };
+    return g;
+  }
+  sample(g: Grid, lon: number, lat: number) {
+    const v = geom.sampleGrid(g, lon, lat); if (v === null) return ''; const c = Math.floor((v + .5) / 32), b = Math.round(v) - c * 32, n = PTYPES[c - 1]?.[0]; if (!n) return '';
+    return `${n}${this.shaded ? ` (${Math.round(5 + b / 31 * 50)} dBZ composite)` : ''}`;
+  }
+  legend(e?: Entry) { return `${this.spec.model} ${this.spec.label}${this.shaded ? ' (shaded by reflectivity)' : ''}${e ? this.timeLabel(e) : ''}`; }
+}
 interface ContourData { g: Grid; f: Float32Array; lines: geom.Contour[]; step: number }
 export class GridContour extends Resource {
   kind = 'graphic' as const; name: string; r?: { param: string; level: string }; step = 0;
@@ -196,8 +220,21 @@ export function barb(c: CanvasRenderingContext2D, x: number, y: number, fromRad:
   if (n >= 5) { if (p === L) p -= st; c.moveTo(x + dx * p, y + dy * p); c.lineTo(x + dx * (p + st * .25) + nx * fl / 2, y + dy * (p + st * .25) + ny * fl / 2); }
   c.stroke();
 }
+export type WindStyle = 'barbs' | 'arrows' | 'streamlines';
+export const WIND_STYLES: [WindStyle, string][] = [['barbs', 'Wind Barbs'], ['arrows', 'Arrows'], ['streamlines', 'Streamlines']];
+export let windDefault: WindStyle = (() => { try { const v = localStorage.getItem('windStyle'); return v === 'arrows' || v === 'streamlines' ? v : 'barbs'; } catch { return 'barbs'; } })();
+export function setWindDefault(v: WindStyle) { windDefault = v; try { localStorage.setItem('windStyle', v); } catch { /* private mode */ } }
+/** Arrow centred on (x, y) pointing where the wind blows; length grows with speed. */
+export function arrow(c: CanvasRenderingContext2D, x: number, y: number, fromRad: number, kt: number, m: number) {
+  if (kt < 1) { c.beginPath(); c.arc(x, y, 2 * m, 0, 7); c.stroke(); return; }
+  const bx = -Math.sin(fromRad), by = Math.cos(fromRad), L = Math.min(46, 7 + kt * .65) * m, hd = Math.min(7 * m, L * .45), nx = -by, ny = bx;
+  const x1 = x + bx * L / 2, y1 = y + by * L / 2;
+  c.beginPath(); c.moveTo(x - bx * L / 2, y - by * L / 2); c.lineTo(x1, y1); c.stroke();
+  c.beginPath(); c.moveTo(x1, y1); c.lineTo(x1 - bx * hd + nx * hd * .5, y1 - by * hd + ny * hd * .5); c.lineTo(x1 - bx * hd - nx * hd * .5, y1 - by * hd - ny * hd * .5); c.closePath(); c.fill();
+}
 export class GridBarbs extends Resource {
-  kind = 'graphic' as const; name: string; level = '';
+  kind = 'graphic' as const; name: string; level = ''; wstyle: WindStyle = windDefault;
+  private sl?: { key: string; paths: XY[][] };
   constructor(public spec: GridSpec) { super(); this.name = `${spec.model} ${spec.label}`; }
   async fetchTimes() {
     this.level ||= (await resolve({ ...this.spec, params: ['Wind'] })).level;
@@ -214,14 +251,31 @@ export class GridBarbs extends Resource {
     const b = Math.atan2(-u, -v) - northAngle(d.src, lon, lat);
     return [(b * 180 / Math.PI + 720) % 360, Math.hypot(u, v) * 1.94384];
   }
-  drawOverlay(s: Scene, d: any) {
-    const st = 56 * Math.sqrt(this.mag) / this.density, c = s.ctx; c.strokeStyle = this.color; c.lineWidth = this.width;
+  drawOverlay(s: Scene, d: any, e: Entry) {
+    if (this.wstyle === 'streamlines') { this.streamlines(s, d, e); return; }
+    const st = (this.wstyle === 'arrows' ? 46 : 56) * Math.sqrt(this.mag) / this.density, c = s.ctx; c.strokeStyle = c.fillStyle = this.color; c.lineWidth = this.width;
     // Anchor to the map so barbs do not swim while panning.
     const a = s.toPx(0, 0), ox = Number.isFinite(a[0]) ? ((a[0] - s.x0) % st + st) % st : 0, oy = Number.isFinite(a[1]) ? ((a[1] - s.y0) % st + st) % st : 0;
     for (let y = s.y0 + oy; y < s.y0 + s.h; y += st) for (let x = s.x0 + ox; x < s.x0 + s.w; x += st) {
       const [lon, lat] = s.toLL(x, y); if (!Number.isFinite(lon)) continue;
       const w = this.wind(d, lon, lat); if (!w) continue;
-      barb(c, x, y, w[0] * Math.PI / 180 + northAngle(s.proj, lon, lat), w[1], 24 * this.mag, lat < 0);
+      const b = w[0] * Math.PI / 180 + northAngle(s.proj, lon, lat);
+      if (this.wstyle === 'arrows') arrow(c, x, y, b, w[1], this.mag); else barb(c, x, y, b, w[1], 24 * this.mag, lat < 0);
+    }
+  }
+  /** Evenly spaced streamlines traced in screen space, cached until the view or frame changes. */
+  private streamlines(s: Scene, d: any, e: Entry) {
+    const k = [this.key(e), s.x0, s.y0, s.w, s.h, ...s.toLL(s.x0 + s.w / 2, s.y0 + s.h / 2), ...s.toLL(s.x0, s.y0), this.density, this.mag].join();
+    if (this.sl?.key !== k) this.sl = { key: k, paths: traceStreamlines(s.w, s.h, 34 * this.mag / this.density, (x, y) => {
+      const [lon, lat] = s.toLL(s.x0 + x, s.y0 + y); if (!Number.isFinite(lon)) return null;
+      const w = this.wind(d, lon, lat); if (!w || w[1] < .5) return null; const b = w[0] * Math.PI / 180 + northAngle(s.proj, lon, lat); return [-Math.sin(b), Math.cos(b)];
+    }) };
+    const c = s.ctx, m = this.mag; c.strokeStyle = c.fillStyle = this.color; c.lineWidth = this.width; c.lineJoin = 'round';
+    for (const p of this.sl.paths) {
+      c.beginPath(); p.forEach(([x, y], i) => i ? c.lineTo(s.x0 + x, s.y0 + y) : c.moveTo(s.x0 + x, s.y0 + y)); c.stroke();
+      const i = Math.floor(p.length / 2), [ax, ay] = p[i - 1], [bx, by] = p[i + 1] ?? p[i], L = Math.hypot(bx - ax, by - ay); if (!L) continue;
+      const ux = (bx - ax) / L, uy = (by - ay) / L, hx = s.x0 + p[i][0], hy = s.y0 + p[i][1], hd = 6 * m;
+      c.beginPath(); c.moveTo(hx + ux * hd * .6, hy + uy * hd * .6); c.lineTo(hx - ux * hd - uy * hd * .55, hy - uy * hd + ux * hd * .55); c.lineTo(hx - ux * hd + uy * hd * .55, hy - uy * hd - ux * hd * .55); c.closePath(); c.fill();
     }
   }
   sample(d: any, lon: number, lat: number) { const w = this.wind(d, lon, lat); return w ? `${String(Math.round(w[0] / 5) * 5 || 360).padStart(3, '0')}° ${w[1].toFixed(0)} kt` : ''; }
@@ -238,6 +292,21 @@ export class Satellite extends ImageResource {
   drawGL(s: Scene, g: Grid, e: Entry) { if (!g.h.empty) this.drawGrid(s, g, e); }
   sample(g: Grid, lon: number, lat: number) { return this.sampleG(g, lon, lat); }
   legend(e?: Entry) { return `${this.name}${this.style?.unit ? ` (${this.style.unit})` : ''}${e ? this.timeLabel(e) : ''}`; }
+}
+/** Multi-channel composites made by the gateway (see server/rgb.py). */
+export const SAT_RGB: Record<string, string> = { geocolor: 'GeoColor (true colour day, IR night)', airmass: 'Airmass RGB', nightmicro: 'Nighttime Microphysics RGB', daycloudphase: 'Day Cloud Phase RGB', firetemp: 'Fire Temperature RGB', dust: 'Dust RGB' };
+interface Rgb { h: Geo; d: Uint8Array }
+export class SatRGB extends ImageResource {
+  name: string;
+  constructor(public sector: string, public rgb: string, label?: string) { super(); this.name = label ?? `${sector} ${SAT_RGB[rgb] ?? rgb}`; }
+  fetchTimes() { return json<Time[]>('sat/rgb/times' + q({ sector: this.sector, rgb: this.rgb })); }
+  async load(e: Entry): Promise<Rgb> { const { h, buf, off } = await bin('sat/rgb/data' + q({ sector: this.sector, rgb: this.rgb, ref: e.ref })); return { h, d: new Uint8Array(buf, off, h.nx * h.ny * 4) }; }
+  drawGL(s: Scene, g: Rgb, e: Entry) {
+    const gl = s.gl, k = this.key(e), mk = JSON.stringify([g.h.crs, g.h.extent]) + s.proj.key;
+    let t = this.tex.get(k); if (!t) { this.trim(gl); this.tex.set(k, t = gl.rgbaTexture(g.h.nx, g.h.ny, g.d)); }
+    let m = this.mesh.get(mk); if (!m) { const x = geom.gridMesh(g.h, s.proj); this.mesh.set(mk, m = gl.mesh(x.v, x.idx)); }
+    gl.drawRGB(s.view, m, t, this.alpha, this.bright);
+  }
 }
 export class RadarRes extends ImageResource {
   name: string; tilts: number[] = [];
@@ -258,7 +327,7 @@ export class RadarRes extends ImageResource {
   }
   async load(e: Entry) {
     const r = await radar('radar/data' + q({ icao: this.icao, code: this.code, tilt: this.tilt, ref: e.ref })), p = RADAR[this.code];
-    if (!this.userStyle) this.style ??= { unit: r.h.unit, a: 1, b: 0, cmap: p.cmap, min: p.min ?? this.val(r, 0)!, max: p.max ?? this.val(r, 255)!, step: 0, clipLo: -1e30, dec: r.h.code === 161 ? 3 : 1, smooth: false };
+    if (!this.userStyle) this.style ??= { unit: r.h.unit, a: 1, b: 0, cmap: cm(p.cmap), min: p.min ?? this.val(r, 0)!, max: p.max ?? this.val(r, 255)!, step: 0, clipLo: -1e30, dec: r.h.code === 161 ? 3 : 1, smooth: false };
     return r;
   }
   private val(r: Radar, lev: number): number | null { return r.h.lut ? r.h.lut[lev] ?? (lev > 200 ? r.h.lut[r.h.lut.length - 1] : null) : r.h.offset + lev * r.h.scale; }
@@ -275,7 +344,7 @@ export class RadarRes extends ImageResource {
     const cat = r.h.code === 165 || r.h.code === 177;
     for (let i = 0; i < 256; i++) {
       if (r.h.lut ? i >= r.h.lut.length && r.h.code !== 135 || r.h.lut[i] == null : i < r.h.first) {
-        if (i === 1 && (r.h.code === 154 || r.h.code === 99)) o.set([119, 0, 125, 255], 4); // range folded
+        if (i === 1 && (r.h.code === 154 || r.h.code === 99 || r.h.code === 182)) o.set([119, 0, 125, 255], 4); // range folded
         if (i === 15 && r.h.code === 56) o.set([119, 0, 125, 255], 60);
         continue;
       }
@@ -291,7 +360,7 @@ export class RadarRes extends ImageResource {
     const s = geom.radarLevel(r, lon, lat); if (!s) return '';
     const ht = geom.beamHeight(s.range, r.h.elev) * 3.28084, where = r.h.mode === 'radial' && RADAR[this.code].tilts ? ` ${(ht).toFixed(0)}ft ${(s.range / 1852).toFixed(0)}nm@${s.az.toFixed(0)}°` : '';
     if (r.h.code === 165 || r.h.code === 177) return (HYDRO[s.lev] ?? '') + (HYDRO[s.lev] ? where : '');
-    if ((r.h.code === 154 || r.h.code === 99) && s.lev === 1) return 'RF' + where;
+    if ((r.h.code === 154 || r.h.code === 99 || r.h.code === 182) && s.lev === 1) return 'RF' + where;
     if (!r.h.lut && s.lev < r.h.first) return ''; const v = this.val(r, s.lev); if (v === null) return '';
     return `${v.toFixed(r.h.code === 161 ? 3 : 1)} ${r.h.unit}${where}`;
   }
@@ -337,13 +406,20 @@ export class Metar extends Resource {
   }
   stale() { return false; }
 }
+export const WARN_FILLS: [number, string][] = [[0, 'None (outline only)'], [.12, 'Light'], [.25, 'Medium'], [.45, 'Heavy']];
+export let warnFillDefault = +(localStorage.getItem('warnFill') ?? .12);
+export function setWarnFillDefault(v: number) { warnFillDefault = v; localStorage.setItem('warnFill', String(v)); }
 export class Warnings extends Resource {
   kind = 'graphic' as const; name: string; private L = new Map<string, Lines>(); private last?: Warn[]; complete = false;
-  constructor(public filter: 'short' | 'all') { super(); this.name = filter === 'short' ? 'Active Warnings' : 'Watches, Warnings, Advisories'; this.width = filter === 'short' ? 3 : 1.5; }
+  timeless = true;
+  /** Opacity of the colour fill inside each polygon; 0 draws outlines only. */
+  fill = warnFillDefault;
+  constructor(public filter: 'short' | 'all' | 'watch') { super(); this.color = '#ffffff'; this.name = filter === 'short' ? 'Active Warnings' : filter === 'watch' ? 'SPC Watches' : 'Watches, Warnings, Advisories'; this.width = filter === 'all' ? 1.5 : 3; }
   async fetchTimes(): Promise<Time[]> { const n = Math.floor(Date.now() / 60000) * 60000; return [[n, 0]]; }
   async load() {
     const r = await json<{ complete: boolean; items: Warn[] }>('warnings'); this.complete = r.complete;
-    const short = /^(TO|SV|FF|MA|EW|SQ|DS|FL|FA)\.W$/; return this.last = this.filter === 'short' ? r.items.filter(w => short.test(w.phensig)) : r.items;
+    const short = /^(TO|SV|FF|MA|EW|SQ|DS|FL|FA)\.W$/, watch = /^(TO|SV)\.A$/;
+    return this.last = this.filter === 'short' ? r.items.filter(w => short.test(w.phensig)) : this.filter === 'watch' ? r.items.filter(w => watch.test(w.phensig)) : r.items;
   }
   payload(e: Entry | undefined) { return super.payload(e) ?? this.last; }
   drawGL(s: Scene, ws: Warn[]) {
@@ -355,6 +431,17 @@ export class Warnings extends Resource {
       s.gl.drawLines(s.view, l, (PHEN[ps] ?? ['', '#cccccc'])[1], this.width * s.dpr, 0, this.alpha);
     }
     if (this.L.size > 300) this.reproject(s.gl);
+  }
+  drawOverlay(s: Scene, ws: Warn[]) {
+    if (!(this.fill > 0)) return; const c = s.ctx; c.save(); c.globalAlpha = this.fill * this.alpha;
+    // Widest areas first, so a small warning inside a big watch still shows its own colour on top.
+    const list = ws.filter(w => !(w.start > s.valid && this.filter === 'short')).map(w => ({ w, a: w.rings.reduce((t, r) => t + Math.abs(geom.area(r)), 0) })).sort((a, b) => b.a - a.a);
+    for (const { w } of list) {
+      c.fillStyle = (PHEN[w.phensig] ?? ['', '#cccccc'])[1]; c.beginPath();
+      for (const r of w.rings) r.forEach((p, i) => { const q = s.toPx(p[0], p[1]); if (i) c.lineTo(q[0], q[1]); else c.moveTo(q[0], q[1]); });
+      c.fill('evenodd');
+    }
+    c.restore();
   }
   at(ws: Warn[] | undefined, lon: number, lat: number) { return (ws ?? []).filter(w => w.rings.some(r => geom.pip(lon, lat, r))); }
   sample(ws: Warn[], lon: number, lat: number) { return this.at(ws, lon, lat).slice(0, 4).map(w => `${w.office} ${(PHEN[w.phensig] ?? [w.phensig])[0]} until ${zlabel(w.end).slice(4, 10)}`).join('; '); }
@@ -387,6 +474,11 @@ export class MapRes extends Resource {
   stale() { return false; }
   legend() { return this.name; }
   reproject(gl: GL) { if (this.L) gl.free({ lines: this.L }); this.L = undefined; }
+}
+/** Outline of the user's home forecast area. */
+export class HomeCwa extends MapRes {
+  constructor(public wfo: string) { super('cwa'); this.table = 'home'; this.name = `Home CWA (${wfo})`; this.color = '#ffd24a'; this.width = 2.4; }
+  async load() { return (await cachedJson<Feature[]>('maps/cwa')).filter(f => (f.p.wfo ?? '').trim().slice(-3) === this.wfo); }
 }
 export class RangeRings extends Resource {
   kind = 'map' as const; name = 'Range Rings'; private L?: Lines; private pk = '';
