@@ -37,6 +37,8 @@ export function win(id: string, title: string, w: number, hgt: number, onClose?:
   const o: Win = { el, body, close() { el.remove(); wins.delete(id); onClose?.(); }, title(t) { tt.textContent = t; } };
   document.body.append(el); wins.set(id, o); return { win: o, fresh: true };
 }
+/** Close one dialog if it is open. */
+export function closeWin(id: string) { wins.get(id)?.close(); }
 /** Close every dialog; their close handlers detach any tools they own. */
 export function closeWindows() { [...wins.values()].forEach(w => w.close()); }
 export function field(label: string, c: HTMLElement) { return h('label', { class: 'field' }, h('span', {}, label), c); }

@@ -303,6 +303,12 @@ def radar_times(icao: str, code: str, tilt: float):
     return [[edex.ref_ms(t), 0] for t in edex.times("radar", icao, code, f"{tilt:.1f}TILT")]
 
 
+@app.get("/api/radar/sti")
+def radar_sti(icao: str):
+    """Storm tracks (STI) for the last 90 minutes of volumes."""
+    return edex.cache.get(("sti", icao), 60, lambda: derive.sti(icao))
+
+
 @app.get("/api/radar/data")
 def radar_data(icao: str, code: int, tilt: float, ref: int):
     def go():

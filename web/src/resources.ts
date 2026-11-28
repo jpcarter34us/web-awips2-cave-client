@@ -43,6 +43,10 @@ export abstract class Resource {
   abstract name: string;
   protected data = new Map<string, { v?: any; err?: string }>();
   style?: Required<Style>; userStyle = false;
+  /** Show this product's sample readout on hover even when sampling is off. */
+  hoverSample = false;
+  /** Keep the product's own colour instead of the next free one. */
+  ownColor = false;
   /** Categorical colour bar: each entry is a class's first table index and its name. */
   barCats?: [number, string][];
   key(e: Entry) { return `${e.ref}/${e.fcst}`; }

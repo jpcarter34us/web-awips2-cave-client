@@ -81,7 +81,7 @@ export class Display {
     else { r.panel = this.panels > 1 ? this.loadPanel : -1; if (r.kind === 'graphic') r.color = this.nextColor(r); this.res.push(r); r.mode = this.mode; }
     this.redraw(); this.onChange(); await this.refreshOne(r, true);
   }
-  private nextColor(r: Resource) { if (r.timeless) return r.color; const used = new Set(this.res.filter(x => x.kind === 'graphic').map(x => x.color)); return COLORS.find(c => !used.has(c)) ?? COLORS[0]; }
+  private nextColor(r: Resource) { if (r.timeless || r.ownColor) return r.color; const used = new Set(this.res.filter(x => x.kind === 'graphic').map(x => x.color)); return COLORS.find(c => !used.has(c)) ?? COLORS[0]; }
   private async refreshOne(r: Resource, isNew = false) {
     await r.refresh(this.nFrames, this.frames[this.idx]?.valid);
     if (!this.res.includes(r)) return;
@@ -169,8 +169,8 @@ export class Display {
   private drawCursor(c: CanvasRenderingContext2D, r: { x: number; y: number; w: number; h: number }, pi: number, list: { q: Resource; p: any; e?: Entry }[], s: Scene) {
     const rs = this.rects(), m = this.mouse!, mp = this.panelAt(...m), ox = m[0] - rs[mp].x + r.x, oy = m[1] - rs[mp].y + r.y;
     if (pi !== mp) { c.strokeStyle = '#fff'; c.lineWidth = 1; c.beginPath(); c.moveTo(ox - 7, oy); c.lineTo(ox + 7, oy); c.moveTo(ox, oy - 7); c.lineTo(ox, oy + 7); c.stroke(); }
-    if (!this.sampling) return; const [lon, lat] = s.toLL(ox, oy); if (!Number.isFinite(lon)) return;
-    const lines = list.filter(o => o.q.kind !== 'map').map(o => ({ t: o.q.sample(o.p, lon, lat), col: o.q.kind === 'graphic' ? o.q.color : '#fff' })).filter(x => x.t);
+    if (!this.sampling && !list.some(o => o.q.hoverSample)) return; const [lon, lat] = s.toLL(ox, oy); if (!Number.isFinite(lon)) return;
+    const lines = list.filter(o => o.q.kind !== 'map' && (this.sampling || o.q.hoverSample)).map(o => ({ t: o.q.sample(o.p, lon, lat), col: o.q.kind === 'graphic' ? o.q.color : '#fff' })).filter(x => x.t);
     c.font = '12px "JetBrains Mono", Menlo, monospace'; c.textAlign = 'left'; c.textBaseline = 'top';
     const w = Math.max(0, ...lines.map(l => c.measureText(l.t).width)), x = ox + 16 + w > r.x + r.w ? Math.max(r.x + 4, ox - w - 14) : ox + 14;
     lines.forEach((l, i) => { const y = oy + 8 + i * 16; c.fillStyle = 'rgba(0,0,0,.75)'; c.fillRect(x - 3, y - 2, c.measureText(l.t).width + 6, 16); c.fillStyle = l.col; c.fillText(l.t, x, y); });
@@ -229,7 +229,7 @@ export class Display {
       if (!this.interactive) return; const p = pos(e); this.mouse = p; const ll = this.llAt(...p); this.onHover(ll);
       if (this.active) this.active.move(e, ll, p);
       else if (drag) { if (!drag.moved && Math.hypot(p[0] - drag.x, p[1] - drag.y) < 4) return; drag.moved = true; this.cx -= (p[0] - drag.x) * this.mpp; this.cy += (p[1] - drag.y) * this.mpp; drag.x = p[0]; drag.y = p[1]; }
-      if (drag || this.active || this.sampling || this.panels > 1 || this.tools.length) this.redraw();
+      if (drag || this.active || this.sampling || this.panels > 1 || this.tools.length || this.res.some(r => r.hoverSample && r.visible)) this.redraw();
     });
     this.ov.addEventListener('pointerup', e => {
       if (hold) { clearTimeout(hold); hold = 0; if (rdown && e.button === 2) { const o = ['products', 'simple', 'maps'] as const; this.legendMode = o[(o.indexOf(this.legendMode) + 1) % 3]; this.redraw(); this.onChange(); } rdown = null; }

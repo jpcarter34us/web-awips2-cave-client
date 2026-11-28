@@ -2,10 +2,12 @@ import { cachedJson, clearMemo, json, net, q, type Warn } from './api.ts';
 import { Display, LAYOUTS, SCALES, localScale, type Scale } from './display.ts';
 import { type WindStyle, WIND_STYLES, setWindDefault, windDefault, GridBarbs, GridContour, GridImage, HomeCwa, LOAD_MODES, MAP_STYLES, MapRes, Metar, RadarRes, PrecipType, RangeRings, Resource, SAT_RGB, SatRGB, Satellite, WARN_FILLS, Warnings, setWarnFillDefault, warnFillDefault, zlabel, type GridSpec, type LoadMode } from './resources.ts';
 import { COLORS, PHEN, RADAR, cmapNames, cmapSet, loadColormaps, setCmapSet, swapCmap, type CmapSet } from './style.ts';
-import { closeMenus, closeWindows, field, h, menu, range, select, win, type Item } from './ui.ts';
+import { closeMenus, closeWin, closeWindows, field, h, menu, range, select, win, type Item } from './ui.ts';
 import { SND_MODELS, openSounding, soundingFollow } from './sounding.ts';
 import { openWarnGen } from './warngen.ts';
 import { CrossSection, RX_PRODS, XS_MODELS } from './xsect.ts';
+import { StormTracks, WIDTHS } from './storms.ts';
+import { compass, heading } from './stormcalc.ts';
 import { SITE_LAYERS, SiteLayer, type SiteKind, type SiteLite } from './sites.ts';
 import { distAz } from './proj.ts';
 import { SPC_KINDS, SpcMd, SpcOutlook, WpcFronts } from './outlooks.ts';
@@ -13,11 +15,11 @@ import { openVwp } from './vwp.ts';
 import { UA_LEVELS, UpperAirPlot } from './upperair.ts';
 
 // ------------------------------------------------------------ product specs (also what procedures save)
-type Spec = ({ t: 'img'; g: GridSpec } | { t: 'con'; g: GridSpec } | { t: 'barb'; g: GridSpec } | { t: 'sat'; sector: string; param: string; label: string } | { t: 'radar'; icao: string; code: number; tilt: number } | { t: 'metar' } | { t: 'warn'; f: 'short' | 'all' | 'watch' } | { t: 'map'; table: string } | { t: 'spc'; day: number; kind: string } | { t: 'md' } | { t: 'fronts' } | { t: 'ua'; p: number } | { t: 'rgb'; sector: string; rgb: string; label: string } | { t: 'sites'; k: SiteKind } | { t: 'ptype'; g: GridSpec }) & { mode?: LoadMode }; // mode: load mode this product always uses
+type Spec = ({ t: 'img'; g: GridSpec } | { t: 'con'; g: GridSpec } | { t: 'barb'; g: GridSpec } | { t: 'sat'; sector: string; param: string; label: string } | { t: 'radar'; icao: string; code: number; tilt: number } | { t: 'metar' } | { t: 'warn'; f: 'short' | 'all' | 'watch' } | { t: 'map'; table: string } | { t: 'spc'; day: number; kind: string } | { t: 'md' } | { t: 'fronts' } | { t: 'ua'; p: number } | { t: 'rgb'; sector: string; rgb: string; label: string } | { t: 'sites'; k: SiteKind } | { t: 'ptype'; g: GridSpec } | { t: 'sti'; icao: string }) & { mode?: LoadMode }; // mode: load mode this product always uses
 const specs = new WeakMap<Resource, Spec>();
 function make(s: Spec): Resource {
   const r = s.t === 'img' ? new GridImage(s.g) : s.t === 'con' ? new GridContour(s.g) : s.t === 'barb' ? new GridBarbs(s.g) : s.t === 'sat' ? new Satellite(s.sector, s.param, s.label)
-    : s.t === 'radar' ? new RadarRes(s.icao, s.code, s.tilt) : s.t === 'metar' ? new Metar() : s.t === 'warn' ? new Warnings(s.f) : s.t === 'spc' ? new SpcOutlook(s.day, s.kind) : s.t === 'md' ? new SpcMd() : s.t === 'fronts' ? new WpcFronts() : s.t === 'ua' ? new UpperAirPlot(s.p) : s.t === 'rgb' ? new SatRGB(s.sector, s.rgb, s.label) : s.t === 'sites' ? siteLayer(s.k) : s.t === 'ptype' ? new PrecipType(s.g) : new MapRes(s.table);
+    : s.t === 'radar' ? new RadarRes(s.icao, s.code, s.tilt) : s.t === 'metar' ? new Metar() : s.t === 'warn' ? new Warnings(s.f) : s.t === 'spc' ? new SpcOutlook(s.day, s.kind) : s.t === 'md' ? new SpcMd() : s.t === 'fronts' ? new WpcFronts() : s.t === 'ua' ? new UpperAirPlot(s.p) : s.t === 'rgb' ? new SatRGB(s.sector, s.rgb, s.label) : s.t === 'sites' ? siteLayer(s.k) : s.t === 'ptype' ? new PrecipType(s.g) : s.t === 'sti' ? new StormTracks(s.icao) : new MapRes(s.table);
   specs.set(r, s); return r;
 }
 interface Site { id: string; name: string; lat: number; lon: number; tdwr?: boolean }
@@ -106,7 +108,7 @@ function radarMenu(id: string): Item[] {
   return [{ label: 'Z + V (0.5)', run: () => { main.setPanels(2); main.loadPanel = 0; load({ t: 'radar', icao: id, code: 153, tilt: .5 }); main.loadPanel = 1; load({ t: 'radar', icao: id, code: 154, tilt: .5 }); main.loadPanel = -1; } },
     { label: 'Four Panel: Z, V, ZDR, CC (0.5)', run: () => { main.setPanels(4); [153, 154, 159, 161].forEach((c, i) => { main.loadPanel = i; load({ t: 'radar', icao: id, code: c, tilt: .5 }); }); main.loadPanel = -1; } },
     { label: 'Six Panel: Z, V, ZDR, CC, KDP, HC (0.5)', run: () => { main.setPanels(6); [153, 154, 159, 161, 163, 165].forEach((c, i) => { main.loadPanel = i; load({ t: 'radar', icao: id, code: c, tilt: .5 }); }); main.loadPanel = -1; } }, null,
-    p(153), p(154), p(56), p(159), p(161), p(163), p(165), null, { label: 'Other elevations', sub: [.9, 1.5, 1.8, 2.4, 3.4].map(tilt) }, { label: 'Derived', sub: [p(37), p(134), p(135), p(177)] }, { label: 'VAD Wind Profile (VWP)', run: () => openVwp(id) }, { label: 'Radar Cross Section', sub: Object.entries(RX_PRODS).map(([k, p]) => ({ label: p.name, run: () => crossSection(undefined, id, k) })) }, null,
+    p(153), p(154), p(56), p(159), p(161), p(163), p(165), null, { label: 'Other elevations', sub: [.9, 1.5, 1.8, 2.4, 3.4].map(tilt) }, { label: 'Derived', sub: [p(37), p(134), p(135), p(177)] }, { label: 'VAD Wind Profile (VWP)', run: () => openVwp(id) }, { label: 'Storm Tracks (STI)', run: () => load({ t: 'sti', icao: id }) }, { label: 'Z + Storm Tracks', run: () => load({ t: 'radar', icao: id, code: 153, tilt: .5 }, { t: 'sti', icao: id }) }, { label: 'Radar Cross Section', sub: Object.entries(RX_PRODS).map(([k, p]) => ({ label: p.name, run: () => crossSection(undefined, id, k) })) }, null,
     { label: 'Range Rings', run: () => { const s = sites.find(x => x.id === id); if (s) void main.add(new RangeRings(s.lon, s.lat)); } }, { label: `Center on ${id.toUpperCase()}`, run: () => goRadar(id) }];
 }
 function tdwrMenu(id: string): Item[] {
@@ -244,9 +246,31 @@ async function ping() { try { const s = await json<{ ok: boolean; host: string; 
 // ------------------------------------------------------------ panes
 function wire(d: Display) {
   d.onChange = () => { if (d === main) ui(); }; d.onStatus = t => { if (d === main) toast(t); }; d.onHover = ll => { if (d === main) sLL.textContent = ll && Number.isFinite(ll[0]) ? `${Math.abs(ll[1]).toFixed(3)}${ll[1] < 0 ? 'S' : 'N'} ${Math.abs(ll[0]).toFixed(3)}${ll[0] < 0 ? 'W' : 'E'}` : ''; };
-  d.onLegendMenu = (r, x, y) => menu(resMenu(d, r), x, y); d.onMapMenu = (x, y, p, ll) => menu(mapMenu(d, p, ll), x, y); d.onPoint = (lo, la, px) => { if (pickCb) { const f = pickCb; pickCb = null; main.el.classList.remove('picking'); f(lo, la); } else siteClick(d, px); };
+  d.onLegendMenu = (r, x, y) => menu(resMenu(d, r), x, y); d.onMapMenu = (x, y, p, ll) => menu(mapMenu(d, p, ll), x, y); d.onPoint = (lo, la, px) => { if (pickCb) { const f = pickCb; pickCb = null; main.el.classList.remove('picking'); f(lo, la); } else if (!stormClick(d, px)) siteClick(d, px); };
 }
 function pickPoint(cb: (lo: number, la: number) => void) { pickCb = cb; }
+/** Click a storm to select it (again to drop it); its path's places open in a window. */
+function stormClick(d: Display, px: [number, number]) {
+  for (const r of [...d.res].reverse()) {
+    if (!(r instanceof StormTracks) || !r.visible) continue; const e = d.entryFor(r), st = r.stormAt(r.payload(e), e, (lo, la) => d.toPx(lo, la, px), px); if (!st) continue;
+    r.sel = r.sel === st.id ? null : st.id; r.onHits = x => stormWindow(d, x); for (const o of d.res) if (o instanceof StormTracks && o !== r) o.sel = null; d.redraw(); ui(); return true;
+  }
+  return false;
+}
+function stormWindow(d: Display, r: StormTracks) {
+  const s = r.selStorm; if (!r.sel || !s) { closeWin('stormpath'); return; }
+  const { win: w, fresh } = win('stormpath', '', 470, 480, () => { if (r.sel) { r.sel = null; d.redraw(); } }), id = r.icao.toUpperCase(), hd = heading(s);
+  if (fresh) { w.el.style.left = Math.max(8, innerWidth - 480) + 'px'; w.el.style.top = '66px'; }
+  w.title(`Storm ${s.id} (${id}): places in its path`);
+  const asOf = `Storm data for the ${zlabel(r.volT).slice(4, 10)} volume. `;
+  const mv = asOf + (hd === null || !s.spd ? 'New cell: the RPG has no motion yet, so no path.' : `Moving ${compass(hd)} at ${Math.round(s.spd)} kt${s.err !== null ? `, forecast error ${s.err.toFixed(1)} nm` : ''}. ${s.fc.length ? `RPG forecast to ${s.fc[s.fc.length - 1][0]} min` : 'No RPG forecast'}${s.fc.length && s.fc[s.fc.length - 1][0] >= 60 ? '' : ', extrapolated to 60 min (dashed)'}.`);
+  const z = (ms: number) => { const t = new Date(ms); return `${String(t.getUTCHours()).padStart(2, '0')}${String(t.getUTCMinutes()).padStart(2, '0')}Z`; };
+  const rows = r.hits.slice(0, 250).map(x => { const b = h('button', { class: x.town.lev === 1 ? 'major' : '', title: 'Centre the map here', onclick: () => { [d.cx, d.cy] = d.proj.fwd(x.town.lon, x.town.lat); d.redraw(); } },
+    `${x.min < .5 ? 'now   ' : `+${String(Math.round(x.min)).padStart(2)} min`}  ${z(r.volT + x.min * 60e3)}  ${x.town.name}, ${x.town.st}${Math.abs(x.cross) < .5 ? '' : `  (${Math.abs(x.cross).toFixed(0)} nm ${x.cross > 0 ? 'right' : 'left'} of track)`}`); return b; });
+  w.body.replaceChildren(h('div', {}, mv), field('Path width', select(WIDTHS.map(([l], i) => [String(i), l] as [string, string]), String(r.corr), v => { r.corr = +v; d.redraw(); })),
+    h('div', { class: 'list stormlist' }, ...(rows.length ? rows : [h('span', { class: 'hint' }, r.townList.length ? 'No places in the path within the next hour.' : 'Loading the place list...')])),
+    h('div', { class: 'hint' }, `${r.hits.length} place${r.hits.length === 1 ? '' : 's'} within the corridor, by arrival time at the storm's current motion. Bold: larger cities. From the radar's storm tracking product; not a warning.`));
+}
 function siteLayer(k: SiteKind) {
   return new SiteLayer(k, async () => k === 'raob' ? cachedJson<Site[]>('raob/stations') : (sites.length ? sites : await cachedJson<Site[]>('radar/sites')).filter(s => !s.tdwr));
 }

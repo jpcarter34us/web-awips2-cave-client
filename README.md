@@ -61,6 +61,14 @@ File > Cache can purge the gateway's cache. Anyone who can reach the gateway can
   centres; velocity and dual-pol do not blend into empty beams, and HC takes the nearer beam) or Beam by beam (each tilt one
   beam wide), with optional beam paths. EDEX has only the lowest Level 3 tilts (often 0.5° to about 3°; velocity often
   only three), so tall storms near the radar are cut off above the top beam.
+- **Storm tracks (STI)**: each WSR-88D's radar menu → Storm Tracks (STI), or Z + Storm Tracks. Shows each cell the
+  radar tracks: past positions (dots, from earlier volumes), the current cell with its ID, and the path ahead with a cross
+  every 15 minutes, solid where the RPG forecast it and dashed where extrapolated from the cell's motion to 60 minutes.
+  Hover a storm for its position, motion and forecast error (no need to turn sampling on). Click a storm to outline its
+  path corridor (narrow, normal or wide, widening along the track like a WarnGen polygon) and list every place in it from
+  WarnGen's location list, cities down to small townships, with arrival times at the current motion. Click it again or
+  close the window to clear. Click a place in the list to centre on it. This is the radar's automated tracking, not a
+  warning.
 - **Satellite**: every sector EDEX has (GOES-East/West CONUS, Meso 1 and 2, Full Disk, Alaska and Puerto Rico regional,
   Arctic and Antarctic composites). Each GOES sector has quick IR/visible/water vapor items, all 16 ABI channels and the
   derived products EDEX holds for it. **GeoColor** and **RGBs** (Airmass, Nighttime Microphysics, Day Cloud Phase on Meso,
@@ -105,6 +113,7 @@ fetches those and caches them for a few minutes, so it needs outbound HTTPS to t
 | `web/src/upperair.ts`, `plotcalc.ts` | Upper air station plots; height coding and Skew-T view limits |
 | `server/xsect.py`, `web/src/xsect.ts`, `xscalc.ts` | Cross sections: sampling, pane and baselines, derived fields |
 | `server/rgb.py` | GOES multi-channel RGB composites (GeoColor, Airmass and others) |
+| `web/src/storms.ts`, `stormcalc.ts` | Radar storm tracks (STI): drawing, hover and click; paths and places ahead |
 | `web/src/sites.ts` | Clickable RAOB and WSR-88D site layers |
 | `web/src/warngen.ts` | Practice WarnGen. Text only; nothing can be transmitted |
 
@@ -125,6 +134,9 @@ fetches those and caches them for a few minutes, so it needs outbound HTTPS to t
 - `PTyp` codes: 79 rain, 89 snow, 80 sleet, 71 freezing rain, 47 rain/snow, 183-188 mixes including sleet or freezing
   rain, 0 none. MRMS `PrecipType`: 1 warm and 10 cold stratiform rain, 6 convective, 7 rain with hail, 3 snow, 91/96
   tropical, -3 no coverage.
+- Storm tracks (product 58) come through `GetRadarDataRecordRequest` like the VWP: `ProductVals["STI_TYPE"]` holds each
+  storm ID's azimuth/range (nm), motion as the direction it comes from (kt), forecasts at 15-60 min and the forecast error.
+  Hail index (59) and TVS (61) are not on the public server.
 - The VAD Wind Profile (product 48) is not in the data access API's parameter list, but `GetRadarDataRecordRequest`
   returns it; the VAD table is in each record's `ProductVals` map (altitude in hundreds of feet MSL).
 - TDWR products 180 (Z), 182 (V) and 186 (long range Z) have 150 m and 300 m gates. TDWR positions in

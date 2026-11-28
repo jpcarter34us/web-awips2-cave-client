@@ -515,3 +515,55 @@ def vwp(icao, hours=2.0):
         out.append({"t": t, "levels": sorted((l for l in levels if l["dir"] is not None and l["spd"] is not None), key=lambda l: l["h"])})
     out.sort(key=lambda x: x["t"])
     return {"icao": icao, "lat": float(recs[-1].getLatitude()) if recs else None, "lon": float(recs[-1].getLongitude()) if recs else None, "times": out}
+
+
+def sti(icao, hours=1.5):
+    """Storm Tracking Information (product 58) for recent volumes.
+
+    EDEX keeps the RPG's storm table in ProductVals["STI_TYPE"]: per storm ID the current
+    position (azimuth deg, range nm from the radar), motion (direction it comes FROM, kt),
+    forecast positions at 15/30/45/60 min and the forecast error (nm). Values may be "NO DATA".
+    """
+    from dynamicserialize import DynamicSerializationManager as D
+    from dynamicserialize.dstypes.com.raytheon.uf.common.dataplugin.radar.request import GetRadarDataRecordRequest
+    now = int(time.time() * 1000)
+    q = GetRadarDataRecordRequest()
+    q.setRadarId(icao)
+    q.setProductCode(58)
+    q.setPrimaryElevationAngle(0.0)
+    q.setTimeRange(edex.timerange(now - int(hours * 3600e3), now))
+    recs = edex.thrift().sendRequest(q).getData() or []
+    dsm, vols = D.DynamicSerializationManager(), []
+
+    def num(v):
+        try:
+            return float(v)
+        except (TypeError, ValueError):
+            return None
+    for rec in recs:
+        parts = {h.getName(): h for h in rec.getHdf5Data()}
+        if "ProductVals" not in parts:
+            continue
+        raw = np.asarray(parts["ProductVals"].retrieveDataObject()).astype(np.int8).tobytes()
+        try:
+            table = dsm.deserializeBytes(raw).get("STI_TYPE", {}) or {}
+        except Exception:
+            continue
+        storms = []
+        for sid, v in table.items():
+            az, rng = num(v.get("STI_AZIMUTH_DIRECTION")), num(v.get("STI_AZIMUTH_RANGE"))
+            if az is None or rng is None:
+                continue
+            fc = []
+            for m in (15, 30, 45, 60):
+                a, r = num(v.get(f"STI_FORECAST_{m}_DIRECTION")), num(v.get(f"STI_FORECAST_{m}_RANGE"))
+                if a is not None and r is not None:
+                    fc.append([m, a, r])
+            storms.append({"id": str(sid), "az": az, "rng": rng, "dir": num(v.get("STI_MOVEMENT_DIRECTION")),
+                           "spd": num(v.get("STI_MOVEMENT_SPEED")), "fc": fc,
+                           "err": num(v.get("STI_ERROR_FCST")), "errMean": num(v.get("STI_ERROR_MEAN"))})
+        vols.append({"t": int(rec.getDataTime().getRefTime().getTime()), "storms": sorted(storms, key=lambda s: s["id"])})
+    vols.sort(key=lambda x: x["t"])
+    lat = float(recs[-1].getLatitude()) if recs else None
+    lon = float(recs[-1].getLongitude()) if recs else None
+    return {"icao": icao, "lat": lat, "lon": lon, "vols": vols}
