@@ -55,6 +55,9 @@ File > Cache can purge the gateway's cache. Anyone who can reach the gateway can
   current view) with its own width. Home and startup go there.
 - **Wind display**: each wind product's legend menu → Wind Display offers barbs, arrows or streamlines; Options → Wind
   Display sets what new wind products use. Procedures keep the choice.
+- **Cross section readout and units**: the hover readout stays on the point under the cursor and updates when the section
+  steps to another time (Follow map time, the arrows or the loop); it clears while a frame loads. **Temp** in the model
+  section bar shows temperature and dewpoint in °C or °F (image, contours, colour range and readout); the choice is kept.
 - **Radar cross section**: Radar → any WSR-88D → Radar Cross Section, or Source → Radar tilts in the cross section bar.
   Products: reflectivity, velocity, ZDR, CC, KDP and hydrometeor class (TDWR: reflectivity and velocity). Uses each
   tilt's latest sweep at the frame time, along the same baselines as model sections. Display is Interpolated (between beam

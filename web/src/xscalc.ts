@@ -4,7 +4,7 @@ import { theta, mixr, lcl } from './thermo.ts';
 
 export interface XS { model: string; n: number; levels: number[]; length: number; dx: number; lon: Float32Array; lat: Float32Array; ps: Float32Array; f: Record<string, Float32Array> }
 /** Derived fields. All take the sampled section and return levels x points. */
-interface Def { name: string; unit: string; cmap: string; min: number; max: number; step: number; cap?: number; need: string[]; fn: (x: XS) => Float32Array }
+export interface Def { name: string; unit: string; cmap: string; min: number; max: number; step: number; cap?: number; need: string[]; fn: (x: XS) => Float32Array }
 const at = (x: XS, f: (i: number, k: number, p: number) => number) => { const o = new Float32Array(x.levels.length * x.n); x.levels.forEach((p, k) => { for (let i = 0; i < x.n; i++) o[k * x.n + i] = f(i, k * x.n + i, p); }); return o; };
 export const KT = 1.94384; const C = 273.15;
 const dew = (t: number, rh: number) => { const e = Math.max(rh, 1) / 100 * 6.112 * Math.exp(17.67 * t / (t + 243.5)), l = Math.log(e / 6.112); return 243.5 * l / (17.67 - l); };
@@ -23,6 +23,13 @@ export const FIELDS: Record<string, Def> = {
   tang: { name: 'Wind along Section', unit: 'kt', cmap: 'Radar/8 bit Vel', min: -120, max: 120, step: 10, need: ['uW', 'vW'], fn: x => { const a = azimuths(x); return at(x, (i, k) => KT * (Math.sin(a[i]) * x.f.uW[k] + Math.cos(a[i]) * x.f.vW[k])); } },
   omega: { name: 'Omega', unit: 'µb/s', cmap: 'Grid/gridded data', min: -20, max: 20, step: 3, need: ['PVV'], fn: x => at(x, (_, k) => x.f.PVV[k] * 10) },
 };
+export type TUnit = 'C' | 'F';
+/** A field in the chosen temperature unit: °C fields become °F (values, colour range and contour step). */
+export function inUnit(d: Def, u: TUnit): Def {
+  if (u === 'C' || d.unit !== '°C') return d;
+  const f = (v: number) => v * 1.8 + 32;
+  return { ...d, unit: '°F', min: f(d.min), max: f(d.max), step: d.step * 2, fn: x => d.fn(x).map(f) };
+}
 /** Interpolate a section in ln(p) onto evenly spaced rows (row 0 = top). */
 export function toRows(x: XS, v: Float32Array, rows: number, pTop: number, pBot: number): Float32Array {
   const o = new Float32Array(rows * x.n).fill(NaN), L = x.levels;

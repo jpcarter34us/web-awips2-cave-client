@@ -1,5 +1,5 @@
 import test from 'node:test'; import assert from 'node:assert/strict';
-import { FIELDS, toRows, thetaE, azimuths, type XS } from '../src/xscalc.ts';
+import { FIELDS, inUnit, toRows, thetaE, azimuths, type XS } from '../src/xscalc.ts';
 const near = (a: number, b: number, e: number) => assert.ok(Math.abs(a - b) <= e, `${a} vs ${b}`);
 function xs(lon: number[], lat: number[], u: number, v: number): XS {
   const levels = [1000, 850, 700, 500], n = lon.length, fill = (x: number) => new Float32Array(levels.length * n).fill(x);
@@ -17,4 +17,12 @@ test('theta-e of 20C saturated air at 1000 mb is about 335 K', () => near(thetaE
 test('rows interpolate in ln p and leave gaps missing', () => {
   const s = xs([-100, -99], [40, 40], 0, 0), v = new Float32Array(8); s.levels.forEach((p, k) => v.fill(Math.log(p), k * 2, k * 2 + 2)); const r = toRows(s, v, 21, 100, 1050);
   assert.ok(Number.isNaN(r[0])); assert.ok(Number.isNaN(r[40])); for (let i = 0; i < 21; i++) { const p = 100 * Math.pow(10.5, i / 20); if (p >= 500 && p <= 1000) near(r[i * 2], Math.log(p), 1e-4); }
+});
+
+const nearF = (a: number, b: number, e = 1e-6) => assert.ok(Math.abs(a - b) < e, `${a} vs ${b}`);
+test('cross-section temperatures in °F', () => {
+  const x = { n: 1, levels: [500], f: { T: new Float32Array([273.15]), RH: new Float32Array([100]) } } as unknown as XS;
+  const t = inUnit(FIELDS.t, 'F'); assert.equal(t.unit, '°F'); nearF(t.fn(x)[0], 32, 1e-3); nearF(t.min, 104); nearF(t.max, -94); assert.equal(t.step, 10);
+  nearF(inUnit(FIELDS.td, 'F').fn(x)[0], 32, .05);
+  assert.equal(inUnit(FIELDS.theta, 'F'), FIELDS.theta); assert.equal(inUnit(FIELDS.t, 'C'), FIELDS.t);
 });

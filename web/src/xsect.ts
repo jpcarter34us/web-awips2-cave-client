@@ -5,13 +5,15 @@ import { dest, distAz, type XY } from './proj.ts';
 import { barb, selectTimes, zlabel, type Entry, type LoadMode, type Scene } from './resources.ts';
 import type { Display, Tool } from './display.ts';
 import { HYDRO, cm, cmapBytes, cmapNames } from './style.ts';
-import { FIELDS, KT, toRows, type XS } from './xscalc.ts';
+import { FIELDS, KT, inUnit, toRows, type TUnit, type XS } from './xscalc.ts';
 import { field, h, onPrefs, prefs, select } from './ui.ts';
 import { FULL, boxSpan, isFull, panSpan, zoomSpan, type Span } from './plotcalc.ts';
 
 export interface Baseline { a: XY; b: XY }
 /** Radar section: tilt values sampled at n points along the line. */
 interface RX { n: number; lon: number[]; lat: number[]; rng: number[]; along: number; elevs: number[]; vals: Float32Array[]; site: string; times: number[]; vcp: number; prod: string }
+/** A client point (from a pointer event). */
+type Pt = { clientX: number; clientY: number };
 interface RSite { id: string; name: string; lat: number; lon: number; tdwr?: boolean }
 const KFT = 304.8;
 /** Tilted radar products a section can show. min/max span the colour table; cat: classes, not values. */
@@ -73,7 +75,7 @@ export class CrossSection {
     const grip = h('div', { class: 'xsgrip', title: 'Drag to resize' }), plot = h('div', { class: 'sndplot' }, this.cv, this.msg, this.read, this.note); this.el.append(grip, this.ctl, plot); this.el.style.height = Math.round(innerHeight * .45) + 'px';
     grip.onpointerdown = e => { grip.setPointerCapture(e.pointerId); grip.onpointermove = m => { this.el.style.height = Math.max(170, Math.min(innerHeight - 180, this.el.getBoundingClientRect().bottom - m.clientY)) + 'px'; }; grip.onpointerup = () => { grip.onpointermove = null; }; };
     this.ro = new ResizeObserver(() => this.draw()); this.ro.observe(plot);
-    this.cv.onpointermove = e => { const d = this.drag; if (d) { [d.mx, d.my] = this.frac(e); if (d.mode === 'pan') { this.zx = panSpan(d.zx, d.x - d.mx); this.zy = panSpan(d.zy, d.y - d.my); } } this.onMove(e); }; this.cv.onpointerleave = () => { this.hover = null; this.read.textContent = ''; this.draw(); this.d.redraw(); };
+    this.cv.onpointermove = e => { const d = this.drag; if (d) { [d.mx, d.my] = this.frac(e); if (d.mode === 'pan') { this.zx = panSpan(d.zx, d.x - d.mx); this.zy = panSpan(d.zy, d.y - d.my); } } this.onMove(e); }; this.cv.onpointerleave = () => { this.pt = null; this.hover = null; this.read.textContent = ''; this.draw(); this.d.redraw(); };
     this.wireZoom();
     this.tool = this.makeTool();
   }
@@ -82,6 +84,9 @@ export class CrossSection {
   private src: 'model' | 'radar' = localStorage.getItem('xsSrc') === 'radar' ? 'radar' : 'model';
   private site = ''; private siteAuto = true; private sites: RSite[] = []; private rt: { site: string; code: number; tilts: number[]; times: number[][] } | null = null;
   private rmode: 'interp' | 'beams' = localStorage.getItem('xsRmode') === 'beams' ? 'beams' : 'interp'; private paths = true; private rtop = +(localStorage.getItem('xsRtop') ?? 30);
+  /** Temperature unit for temperature and dewpoint fields. */
+  private tunit: TUnit = localStorage.getItem('xsTemp') === 'F' ? 'F' : 'C';
+  private fld(k: string) { const f = FIELDS[k]; return f && inUnit(f, this.tunit); }
   private rprod = RX_PRODS[localStorage.getItem('xsRprod') ?? ''] ? localStorage.getItem('xsRprod')! : 'z';
   /** Product code at the current site, or 0 when this kind of radar does not make it. */
   private rcode() { const p = RX_PRODS[this.rprod]; return this.sites.find(x => x.id === this.site)?.tdwr ? p.tdwr ?? 0 : p.code; }
@@ -154,7 +159,7 @@ export class CrossSection {
     }
     this.ctl.replaceChildren(h('b', {}, 'Cross Section'), srcSel,
       field('Baseline', select(LET, this.letter, v => { this.letter = v; localStorage.setItem('xsLetter', v); const s = getLines()[v]; this.setLine(s ?? this.across(90)); this.controls(); })), btn('Draw', 'Draw a new baseline: press and drag on the map', () => { this.drawing = true; this.d.el.classList.add('tooling'); this.controls(); this.draw(); }, this.drawing), btn('W-E', 'West to east through the map center', () => this.setLine(this.across(90))), btn('S-N', 'South to north through the map center', () => this.setLine(this.across(0))), btn('Flip', 'Swap the two ends', () => this.setLine({ a: this.line.b, b: this.line.a })),
-      field('Image', select(opt(true), this.img, v => { this.img = v; this.cmap = ''; re(); })), field('Colormap', select([['', 'Default'], ...cmapNames().map(n => [n, n] as [string, string])], this.cmap, v => { this.cmap = v; this.draw(); })), field('Contours', select(opt(true), this.c1, v => { this.c1 = v; re(); })), select(opt(true), this.c2, v => { this.c2 = v; re(); }), field('Top', select([['100', '100 mb'], ['200', '200 mb'], ['300', '300 mb'], ['500', '500 mb'], ['700', '700 mb']], String(this.top), v => { this.top = +v; this.zy = FULL; this.controls(); this.draw(); })), chk('Wind', this.barbs, v => { this.barbs = v; this.draw(); }), chk('Terrain', this.terrain, v => { this.terrain = v; this.draw(); }), chk('Follow map time', this.sync, v => { this.sync = v; if (v) this.follow(); }),
+      field('Image', select(opt(true), this.img, v => { this.img = v; this.cmap = ''; re(); })), field('Colormap', select([['', 'Default'], ...cmapNames().map(n => [n, n] as [string, string])], this.cmap, v => { this.cmap = v; this.draw(); })), field('Contours', select(opt(true), this.c1, v => { this.c1 = v; re(); })), select(opt(true), this.c2, v => { this.c2 = v; re(); }), field('Temp', select([['C', '°C'], ['F', '°F']], this.tunit, v => { this.tunit = v as TUnit; localStorage.setItem('xsTemp', v); this.draw(); })), field('Top', select([['100', '100 mb'], ['200', '200 mb'], ['300', '300 mb'], ['500', '500 mb'], ['700', '700 mb']], String(this.top), v => { this.top = +v; this.zy = FULL; this.controls(); this.draw(); })), chk('Wind', this.barbs, v => { this.barbs = v; this.draw(); }), chk('Terrain', this.terrain, v => { this.terrain = v; this.draw(); }), chk('Follow map time', this.sync, v => { this.sync = v; if (v) this.follow(); }),
       btn('◀', 'Previous time', () => this.go(this.i - 1)), btn(this.playing ? '⏸' : '⟳', 'Loop the section', () => this.play(), !!this.playing), btn('▶', 'Next time', () => this.go(this.i + 1)), h('span', { class: 'frame' }, e ? `F${String(e.fcst / 3600).padStart(3, '0')} ${zlabel(e.valid)}` : ''), ...(prefs.plotZoom ? [btn('⬚ Box zoom', 'Box zoom: drag a box on the section to zoom to it. Off: dragging pans. Shift-drag does the other one; the wheel always zooms.', () => { prefs.dragBox = !prefs.dragBox; }, prefs.dragBox)] : []), ...(this.zoomed ? [btn('Reset zoom', 'Back to the whole section (or double-click it)', () => this.resetZoom())] : []), btn(this.max ? 'Restore' : 'Maximize', 'Maximize the section', () => { this.max = !this.max; this.el.classList.toggle('max', this.max); this.controls(); }), btn('✕', 'Close cross section', () => this.close()));
   }
   /** Each tilt's latest sweep at or before the frame, sampled along the line. */
@@ -178,12 +183,13 @@ export class CrossSection {
   private data() { const e = this.entries[this.i], v = e && this.cache.get(this.key(e)); return v && v !== 'busy' && !(v instanceof Error) ? v : null; }
   private draw() {
     const P = this.cv.parentElement!, W = P.clientWidth, H = P.clientHeight, dpr = Math.min(2, devicePixelRatio || 1); if (W < 60 || H < 40) return; this.cv.width = W * dpr; this.cv.height = H * dpr; this.cv.style.width = W + 'px'; this.cv.style.height = H + 'px';
-    const c = this.cv.getContext('2d')!; c.scale(dpr, dpr); c.fillStyle = '#000'; c.fillRect(0, 0, W, H); const e = this.entries[this.i], v = e && this.cache.get(this.key(e)), x = this.data();
+    const c = this.cv.getContext('2d')!; c.scale(dpr, dpr); c.fillStyle = '#000'; c.fillRect(0, 0, W, H); const e = this.entries[this.i], v = e && this.cache.get(this.key(e)), x = this.data(); if (!x || !e) this.resample();
     this.msg.textContent = this.drawing ? 'Press and drag on the map to draw the line' : this.err ? `Could not load times: ${this.err}` : v instanceof Error ? `Could not load: ${v.message}` : !x ? (this.src === 'radar' ? 'Loading radar tilts...' : 'Sampling the model along the line...') : ''; this.note.textContent = ''; if (!x || !e) return;
     if ('rng' in x) { this.drawRadar(c, W, H, x, e); return; }
     const g = this.geo = { x0: 48, x1: W - 62, y0: 26, y1: H - 34 }, pB = 1050, R = 160, X = (i: number) => this.px(i / (x.n - 1)), Y = (p: number) => this.py(Math.log(p / this.top) / Math.log(pB / this.top)), YR = (row: number) => this.py(row / (R - 1)), notes: string[] = [];
     const vis = (y: number) => y >= g.y0 - .5 && y <= g.y1 + .5, iA = Math.max(0, Math.floor(this.zx[0] * (x.n - 1))), iB = Math.min(x.n - 1, Math.ceil(this.zx[1] * (x.n - 1)));
-    const get = (k: string) => { const f = FIELDS[k]; if (!f) return null; if (f.need.some(n => !x.f[n])) { notes.push(`${this.model} has no data for ${f.name}`); return null; } return { f, rows: toRows(x, f.fn(x), R, this.top, pB) }; };
+    this.resample();
+    const get = (k: string) => { const f = this.fld(k); if (!f) return null; if (f.need.some(n => !x.f[n])) { notes.push(`${this.model} has no data for ${f.name}`); return null; } return { f, rows: toRows(x, f.fn(x), R, this.top, pB) }; };
     c.save(); c.beginPath(); c.rect(g.x0, g.y0, g.x1 - g.x0, g.y1 - g.y0); c.clip();
     const im = get(this.img);
     if (im) {
@@ -206,12 +212,13 @@ export class CrossSection {
     let lp = 1e9; for (const p of [1050, 1000, 975, 950, 925, 900, 875, 850, 825, 800, 775, 750, 700, 650, 600, 550, 500, 450, 400, 350, 300, 250, 200, 150, 100]) if (p >= this.top && vis(Y(p)) && lp - Y(p) > 12 && (this.zy[1] - this.zy[0] < .6 || ![1050, 975, 950, 900, 875, 825, 800, 775, 750, 650, 550, 450, 350].includes(p))) { lp = Y(p); c.textAlign = 'right'; c.fillText(String(p), g.x0 - 5, Y(p)); c.strokeStyle = '#777'; c.beginPath(); c.moveTo(g.x0 - 3, Y(p)); c.lineTo(g.x0, Y(p)); c.stroke(); }
     if (x.f.GH) { c.textAlign = 'left'; const m = Math.round(this.fx(.5) * (x.n - 1)); let ly = 1e9; x.levels.forEach((p, k) => { const z = x.f.GH[k * x.n + m]; if (p < this.top || z !== z || ly - Y(p) < 22 || !vis(Y(p))) return; ly = Y(p); c.fillText(`${(z * 3.28084 / 1000).toFixed(z < 3000 ? 1 : 0)} kft`, g.x1 + 5, Y(p)); }); }
     c.textAlign = 'center'; c.font = 'bold 14px system-ui'; c.fillStyle = '#fff'; if (this.zx[0] <= 0) c.fillText(this.letter, g.x0, g.y1 + 12); if (this.zx[1] >= 1) c.fillText(this.letter + "'", g.x1, g.y1 + 12); c.font = '11px system-ui'; c.fillStyle = '#ccc'; const nT = Math.max(2, Math.floor((g.x1 - g.x0) / 130)); for (let j = 0; j <= nT; j++) { const i = Math.round(this.fx(j / nT) * (x.n - 1)); const off = j === 0 ? 34 : j === nT ? -34 : 0; c.fillText(`${Math.abs(x.lat[i]).toFixed(1)}${x.lat[i] < 0 ? 'S' : 'N'} ${Math.abs(x.lon[i]).toFixed(1)}${x.lon[i] < 0 ? 'W' : 'E'}`, X(i) + off, g.y1 + (off ? 26 : 12)); }
-    c.textAlign = 'left'; c.font = '12px Menlo, monospace'; let tx = g.x0; const lab = (t: string, col: string) => { c.fillStyle = col; c.fillText(t, tx, 13); tx += c.measureText(t).width + 18; }; lab(`${this.model} ${zlabel(e.ref)} F${String(e.fcst / 3600).padStart(3, '0')}`, '#fff'); for (const [k, col] of [[this.img, '#ddd'], [this.c1, '#ffff00'], [this.c2, '#00ffff']]) if (FIELDS[k]) lab(`${FIELDS[k].name} (${FIELDS[k].unit})`, col); lab(`${(x.length / 1852).toFixed(0)} nm`, '#aaa');
+    c.textAlign = 'left'; c.font = '12px Menlo, monospace'; let tx = g.x0; const lab = (t: string, col: string) => { c.fillStyle = col; c.fillText(t, tx, 13); tx += c.measureText(t).width + 18; }; lab(`${this.model} ${zlabel(e.ref)} F${String(e.fcst / 3600).padStart(3, '0')}`, '#fff'); for (const [k, col] of [[this.img, '#ddd'], [this.c1, '#ffff00'], [this.c2, '#00ffff']]) if (this.fld(k)) lab(`${this.fld(k).name} (${this.fld(k).unit})`, col); lab(`${(x.length / 1852).toFixed(0)} nm`, '#aaa');
     this.boxDraw(c); this.note.textContent = [...new Set(notes)].join('.  ');
   }
   /** Reflectivity section: interpolated between tilts, or each tilt as a band one beam wide. */
   private drawRadar(c: CanvasRenderingContext2D, W: number, H: number, x: RX, e: Entry) {
     const g = this.geo = { x0: 52, x1: W - 70, y0: 26, y1: H - 34 }, top = this.rtop * KFT, X = (i: number) => this.px(i / (x.n - 1)), Y = (z: number) => this.py(1 - z / top);
+    this.resample();
     const P = RX_PRODS[x.prod], isZ = x.prod === 'z', show = (d: number) => isZ ? d >= 5 : d > EMPTY;
     const cmap = cmapBytes(this.cmap || cm(P.cmap)), col = (v: number) => { const k = Math.max(0, Math.min(255, Math.round((v - P.min) / (P.max - P.min) * 255))) * 4; return [cmap[k], cmap[k + 1], cmap[k + 2], cmap[k + 3]]; };
     const vk = (i: number) => x.vals.map(a => a[i]);
@@ -260,7 +267,7 @@ export class CrossSection {
     if (x.prod === 'v') notes.push('velocity is along each beam: negative toward the radar, positive away');
     this.boxDraw(c); this.note.textContent = notes.join('.  '); void e;
   }
-  private moveRadar(ev: PointerEvent, x: RX) {
+  private moveRadar(ev: Pt, x: RX) {
     const g = this.geo, b = this.cv.getBoundingClientRect(), fx = (ev.clientX - b.left - g.x0) / (g.x1 - g.x0), fy = (ev.clientY - b.top - g.y0) / (g.y1 - g.y0);
     if (fx < 0 || fx > 1 || fy < 0 || fy > 1) { this.hover = null; this.read.textContent = ''; }
     else {
@@ -271,16 +278,22 @@ export class CrossSection {
       if (near >= 0) parts.push(`nearest beam ${x.elevs[near].toFixed(1)}° at ${(beamHeight(r, x.elevs[near]) / KFT).toFixed(1)} kft`);
       this.read.textContent = parts.join('   ');
     }
-    this.draw(); this.d.redraw();
   }
-  private onMove(ev: PointerEvent) {
-    const x = this.data(), g = this.geo; if (!x) return; if ('rng' in x) { this.moveRadar(ev, x); return; } const b = this.cv.getBoundingClientRect(), fx = (ev.clientX - b.left - g.x0) / (g.x1 - g.x0), fy = (ev.clientY - b.top - g.y0) / (g.y1 - g.y0); if (fx < 0 || fx > 1 || fy < 0 || fy > 1) { this.hover = null; this.read.textContent = ''; } else {
+  /** Cursor position over the section; the readout is recomputed from it on every draw, so it follows time steps. */
+  private pt: Pt | null = null;
+  private onMove(ev: PointerEvent) { this.pt = { clientX: ev.clientX, clientY: ev.clientY }; this.draw(); this.d.redraw(); }
+  /** Readout and crosshair for the cursor and the frame now shown. */
+  private resample() {
+    const x = this.data(), ev = this.pt; if (!x || !ev) { if (this.hover || this.read.textContent) { this.hover = null; this.read.textContent = ''; this.d?.redraw(); } return; }
+    if ('rng' in x) this.moveRadar(ev, x); else this.moveModel(ev, x); this.d.redraw();
+  }
+  private moveModel(ev: Pt, x: XS) {
+    const g = this.geo; const b = this.cv.getBoundingClientRect(), fx = (ev.clientX - b.left - g.x0) / (g.x1 - g.x0), fy = (ev.clientY - b.top - g.y0) / (g.y1 - g.y0); if (fx < 0 || fx > 1 || fy < 0 || fy > 1) { this.hover = null; this.read.textContent = ''; } else {
       const i = Math.round(this.fx(fx) * (x.n - 1)), p = this.top * Math.pow(1050 / this.top, this.fy(fy)); this.hover = { i, p }; let k = x.levels.findIndex((l, j) => j + 1 < x.levels.length && l >= p && x.levels[j + 1] <= p); const w = k < 0 ? 0 : Math.log(x.levels[k] / p) / Math.log(x.levels[k] / x.levels[k + 1]);
       const s = (v: Float32Array) => k < 0 ? NaN : v[k * x.n + i] * (1 - w) + v[(k + 1) * x.n + i] * w, parts = [`${p.toFixed(0)} mb`]; if (x.f.GH) { const z = s(x.f.GH); if (z === z) parts.push(`${(z * 3.28084).toFixed(0)} ft`); } parts.push(`${x.lat[i].toFixed(2)}, ${x.lon[i].toFixed(2)}`);
-      if (x.ps[i] < p && this.terrain) parts.push('below ground'); else { for (const f of new Set([this.img, this.c1, this.c2])) if (FIELDS[f] && FIELDS[f].need.every(n => x.f[n])) { const v = s(FIELDS[f].fn(x)); if (v === v) parts.push(`${FIELDS[f].name} ${v.toFixed(1)} ${FIELDS[f].unit}`); } if (x.f.uW && x.f.vW) { const u = s(x.f.uW), v = s(x.f.vW); if (u === u) parts.push(`${String(Math.round(((Math.atan2(-u, -v) * 180 / Math.PI + 360) % 360) / 5) * 5 || 360).padStart(3, '0')}° ${(Math.hypot(u, v) * KT).toFixed(0)} kt`); } }
+      if (x.ps[i] < p && this.terrain) parts.push('below ground'); else { for (const f of new Set([this.img, this.c1, this.c2])) if (this.fld(f) && this.fld(f).need.every(n => x.f[n])) { const v = s(this.fld(f).fn(x)); if (v === v) parts.push(`${this.fld(f).name} ${v.toFixed(1)} ${this.fld(f).unit}`); } if (x.f.uW && x.f.vW) { const u = s(x.f.uW), v = s(x.f.vW); if (u === u) parts.push(`${String(Math.round(((Math.atan2(-u, -v) * 180 / Math.PI + 360) % 360) / 5) * 5 || 360).padStart(3, '0')}° ${(Math.hypot(u, v) * KT).toFixed(0)} kt`); } }
       this.read.textContent = parts.join('   ');
     }
-    this.draw(); this.d.redraw();
   }
   private makeTool(): Tool {
     let grab: null | 'a' | 'b' | 'new' | { ll: XY; l: Baseline } = null, moved = false;
