@@ -46,3 +46,12 @@ export function select(opts: string[] | [string, string][], val: string, on: (v:
   const s = h('select', { onchange: () => on(s.value) }, ...opts.map(o => { const [v, t] = Array.isArray(o) ? o : [o, o]; return h('option', { value: v, selected: v === val }, t); })); return s;
 }
 export function range(min: number, max: number, step: number, val: number, on: (v: number) => void) { const r = h('input', { type: 'range', min: String(min), max: String(max), step: String(step), oninput: () => on(+r.value) }); r.value = String(val); return r; }
+/** User preferences kept in the browser. */
+export const prefs = {
+  /** Wheel and box zoom in the Skew-T and cross sections (on unless turned off). */
+  get plotZoom() { return localStorage.getItem('plotZoom') !== '0'; },
+  set plotZoom(v: boolean) { localStorage.setItem('plotZoom', v ? '1' : '0'); listeners.forEach(f => f()); },
+};
+const listeners = new Set<() => void>();
+/** Call fn when a preference changes; returns the unsubscribe. */
+export function onPrefs(fn: () => void) { listeners.add(fn); return () => { listeners.delete(fn); }; }

@@ -1,8 +1,9 @@
 import { cachedJson, json, q } from './api.ts';
 import { analyze, moistStep, atZ, dewFromW, type Lev, type Parcel } from './thermo.ts';
 import { barb, zlabel } from './resources.ts';
-import { h, win, select, field } from './ui.ts';
-import { VIEW_DEFAULT, checkView, stdKm, type View } from './plotcalc.ts';
+import { h, win, select, field, prefs, onPrefs } from './ui.ts';
+import { VIEW_DEFAULT, checkView, coversView, stdKm, zoomView, type SkewGeo, type View } from './plotcalc.ts';
+import { niceInterval } from './geom.ts';
 
 interface Snd { title: string; ref: number; fcst: number; lat: number; lon: number; levels: Lev[]; fcsts?: number[] }
 export const SND_MODELS = ['RAP13', 'HRRR', 'GFS20', 'AIGFS', 'RRFS-NA'];
@@ -21,10 +22,15 @@ function atP(L: Lev[], key: 't' | 'td' | 'u' | 'v' | 'z', p: number): number | n
   return null;
 }
 export function openSounding(o: { station?: string; model?: string; lat?: number; lon?: number; ref?: number; fcst?: number; follow?: boolean }, pick: (cb: (lon: number, lat: number) => void) => void) {
-  const { win: w, fresh } = win('nsharp', 'NSHARP', 1080, 660, () => { ro?.disconnect(); if (active === me) active = null; });
+  const { win: w, fresh } = win('nsharp', 'NSHARP', 1080, 660, () => { ro?.disconnect(); unpref(); if (active === me) active = null; });
   let ro: ResizeObserver | undefined;
   const st = { ...o, follow: o.follow ?? true }; let data: Snd | null = null, busy = false, err = '', seq = 0, synced = false;
   let showView = false;
+  // Zoom: a temporary view over the chart view; null when not zoomed.
+  let zv: View | null = null, drag: null | { mode: 'box' | 'pan'; x: number; y: number; t: number; p: number; mx: number; my: number } = null;
+  const cur = () => zv ?? view;
+  const setZoom = (z: View | null) => { const was = !!zv; zv = z && !coversView(z, view) ? z : null; draw(); if (was !== !!zv) void controls(); };
+  const unpref = onPrefs(() => { if (!prefs.plotZoom) setZoom(null); });
   const cv = h('canvas', { class: 'skewt' }), ov = h('canvas', { class: 'skewt', style: 'cursor:crosshair' }), tbl = h('div', { class: 'sndparams' }), ctl = h('div', { class: 'sndctl' }), msg = h('div', { class: 'sndmsg' });
   w.body.replaceChildren(ctl, h('div', { class: 'sndmain' }, h('div', { class: 'sndplot' }, cv, ov, msg), tbl));
   ro = new ResizeObserver(() => draw()); ro.observe(cv.parentElement!); void fresh;
@@ -67,11 +73,12 @@ export function openSounding(o: { station?: string; model?: string; lat?: number
       ...(st.station ? [field('Station', select([...stations].sort((a, b) => a.name.localeCompare(b.name)).map(s => [s.id, s.name] as [string, string]), st.station, v => { st.station = v; st.ref = undefined; void load(); })), field('Time', select(times.map(t => [String(t), zlabel(t)] as [string, string]), String(st.ref), v => { st.ref = +v; void load(); }))]
         : [field('Forecast hour', select((data?.fcsts ?? [st.fcst ?? 0]).map(f => [String(f), `F${String(f / 3600).padStart(3, '0')}`] as [string, string]), String(st.fcst ?? 0), v => { st.fcst = +v; st.ref = data?.ref; void load(); })), h('button', { onclick: () => { msg.textContent = 'Click a point on the map'; pick((lo, la) => { st.lat = la; st.lon = lo; void load(); }); } }, 'Pick point on map')]),
       h('button', { class: showView ? 'on' : '', title: 'Chart view: temperature range and pressure (height) range', onclick: () => { showView = !showView; void controls(); } }, 'Chart...'),
+      ...(zv ? [h('button', { title: 'Back to the full chart (or double-click the chart)', onclick: () => setZoom(null) }, 'Reset zoom')] : []),
       ...(showView ? [viewPanel()] : []));
   }
   /** Temperature and height range of the chart; kept for later soundings. */
   function viewPanel() {
-    const set = (k: keyof View, v: number) => { view = checkView({ ...view, [k]: v }); localStorage.setItem('skewtView', JSON.stringify(view)); draw(); void controls(); };
+    const set = (k: keyof View, v: number) => { view = checkView({ ...view, [k]: v }); zv = null; localStorage.setItem('skewtView', JSON.stringify(view)); draw(); void controls(); };
     const num = (k: 'tmin' | 'tmax', title: string) => h('input', { type: 'number', step: '5', value: String(view[k]), style: 'width:4.5em', title, onchange: (e: Event) => { const v = +(e.target as HTMLInputElement).value; if (Number.isFinite(v)) set(k, v); } });
     const tops = [50, 70, 100, 150, 200, 250, 300, 400, 500, 600, 700, 850].filter(p => p <= view.pb - 150), bots = [1100, 1050, 1000, 950, 900, 850, 800, 700, 600, 500].filter(p => p >= view.pt + 150);
     const lab = (p: number) => `${p} mb (~${stdKm(p) < 0 ? 0 : stdKm(p).toFixed(1)} km / ${(stdKm(p) * 3.28084).toFixed(0)} kft)`;
@@ -79,24 +86,28 @@ export function openSounding(o: { station?: string; model?: string; lat?: number
       field('Min T °C', num('tmin', 'Temperature at the left of the bottom edge')), field('Max T °C', num('tmax', 'Temperature at the right of the bottom edge')),
       field('Top', select(tops.map(p => [String(p), lab(p)] as [string, string]), String(view.pt), v => set('pt', +v))),
       field('Bottom', select(bots.map(p => [String(p), `${p} mb`] as [string, string]), String(view.pb), v => set('pb', +v))),
-      h('button', { title: `Back to ${VIEW_DEFAULT.tmin} to ${VIEW_DEFAULT.tmax}°C, ${VIEW_DEFAULT.pb} to ${VIEW_DEFAULT.pt} mb`, onclick: () => { view = { ...VIEW_DEFAULT }; localStorage.removeItem('skewtView'); draw(); void controls(); } }, 'Default view'));
+      h('button', { title: `Back to ${VIEW_DEFAULT.tmin} to ${VIEW_DEFAULT.tmax}°C, ${VIEW_DEFAULT.pb} to ${VIEW_DEFAULT.pt} mb`, onclick: () => { view = { ...VIEW_DEFAULT }; zv = null; localStorage.removeItem('skewtView'); draw(); void controls(); } }, 'Default view'));
   }
   function draw() {
     const W = cv.parentElement!.clientWidth, H = cv.parentElement!.clientHeight, d = devicePixelRatio || 1; if (W < 50) return; cv.width = W * d; cv.height = H * d; cv.style.width = W + 'px'; cv.style.height = H + 'px';
     const c = cv.getContext('2d')!; c.scale(d, d); c.fillStyle = '#000'; c.fillRect(0, 0, W, H); msg.textContent = busy ? 'Loading sounding from EDEX...' : err ? `Could not load: ${err}` : '';
     if (!data) { tbl.replaceChildren(); return; }
-    const { pt: PT, pb: PB, tmin: TMIN, tmax: TMAX } = view, L = data.levels, A = analyze(L), hodo = Math.min(230, W * .34), x0 = 42, x1 = W - 34, y0 = 24, y1 = H - 24;
+    const { pt: PT, pb: PB, tmin: TMIN, tmax: TMAX } = cur(), L = data.levels, A = analyze(L), hodo = Math.min(230, W * .34), x0 = 42, x1 = W - 34, y0 = 24, y1 = H - 24;
     const Y = (p: number) => y0 + (y1 - y0) * Math.log(p / PT) / Math.log(PB / PT), skew = (x1 - x0) * .62, X = (t: number, p: number) => x0 + (x1 - x0) * (t - TMIN) / (TMAX - TMIN) + skew * (1 - (Y(p) - y0) / (y1 - y0));
-    geo = { x0, x1, y0, y1, X, Y, P: (y: number) => PT * Math.exp((y - y0) / (y1 - y0) * Math.log(PB / PT)), T: (x: number, p: number) => TMIN + (x - x0 - skew * (1 - (Y(p) - y0) / (y1 - y0))) / (x1 - x0) * (TMAX - TMIN) };
+    geo = { x0, x1, y0, y1, skew, X, Y, P: (y: number) => PT * Math.exp((y - y0) / (y1 - y0) * Math.log(PB / PT)), T: (x: number, p: number) => TMIN + (x - x0 - skew * (1 - (Y(p) - y0) / (y1 - y0))) / (x1 - x0) * (TMAX - TMIN) };
     c.save(); c.beginPath(); c.rect(x0, y0, x1 - x0, y1 - y0); c.clip(); c.lineWidth = 1;
     const path = (pts: [number, number][], col: string, wd = 1, dash: number[] = []) => { c.beginPath(); pts.forEach(([t, p], i) => i ? c.lineTo(X(t, p), Y(p)) : c.moveTo(X(t, p), Y(p))); c.strokeStyle = col; c.lineWidth = wd; c.setLineDash(dash); c.stroke(); c.setLineDash([]); };
-    for (let t = Math.floor((TMIN - 160) / 10) * 10; t <= TMAX; t += 10) path([[t, PB], [t, PT]], t === 0 ? '#3f7fff' : '#2c3a4a', t === 0 ? 1.4 : 1);
-    for (let th = -60; th <= 250; th += 10) { const a: [number, number][] = []; for (let p = PB; p >= PT - 25; p -= 25) a.push([(th + 273.15) * Math.pow(p / 1000, .2854) - 273.15, p]); path(a, '#3d2a1c'); }
-    for (let t0 = -10; t0 <= 36; t0 += 4) { const a: [number, number][] = []; let t = t0; for (let p = 1000; p >= 200; p -= 25) { a.push([t, p]); t = moistStep(t, p, p - 25); } path(a, '#173f27'); }
+    // Line spacing tightens as the chart is zoomed in.
+    const span = TMAX - TMIN, ti = span > 60 ? 10 : span > 25 ? 5 : span > 10 ? 2 : 1, dth = span > 60 ? 10 : span > 25 ? 5 : 2, dp = Math.max(1, Math.min(25, (PB - PT) / 40)), dm = PB - PT < 300 ? 5 : 25;
+    for (let t = Math.floor((TMIN - 160) / ti) * ti; t <= TMAX; t += ti) path([[t, PB], [t, PT]], t === 0 ? '#3f7fff' : '#2c3a4a', t === 0 ? 1.4 : 1);
+    for (let th = -60; th <= 250; th += dth) { const a: [number, number][] = []; for (let p = PB; p >= PT - dp; p -= dp) a.push([(th + 273.15) * Math.pow(p / 1000, .2854) - 273.15, p]); path(a, '#3d2a1c'); }
+    for (let t0 = -10; t0 <= 36; t0 += span > 25 ? 4 : 2) { const a: [number, number][] = []; let t = t0; for (let p = 1000; p >= 200; p -= dm) { a.push([t, p]); t = moistStep(t, p, p - dm); } path(a, '#173f27'); }
     for (const w of [1, 2, 4, 7, 10, 16, 24]) path([[dewFromW(w / 1000, 1000), 1000], [dewFromW(w / 1000, 600), 600]], '#2d5a34', 1, [2, 4]);
     c.restore(); c.font = '11px system-ui'; c.textBaseline = 'middle';
-    for (const p of [1050, 1000, 925, 850, 700, 600, 500, 400, 300, 250, 200, 150, 100, 70, 50].filter(q => q >= PT && q <= PB && (q !== 600 || PB - PT < 700) && (q !== 1050 || PB > 1050))) { c.strokeStyle = '#3a3a3a'; c.beginPath(); c.moveTo(x0, Y(p)); c.lineTo(x1, Y(p)); c.stroke(); c.fillStyle = '#ccc'; c.textAlign = 'right'; c.fillText(String(p), x0 - 5, Y(p)); }
-    c.textAlign = 'center'; for (let t = Math.ceil(TMIN / 10) * 10; t <= TMAX; t += TMAX - TMIN > 120 ? 20 : 10) { const x = X(t, PB); if (x >= x0 - 1 && x <= x1 + 1) c.fillText(String(t), x, y1 + 11); }
+    const isob = PB - PT > 400 ? [1050, 1000, 925, 850, 700, 600, 500, 400, 300, 250, 200, 150, 100, 70, 50, 30, 20, 10].filter(q => (q !== 600 || PB - PT < 700) && (q !== 1050 || PB > 1050))
+      : (() => { const k = niceInterval(PB - PT, 10), a: number[] = []; for (let q = Math.ceil(PT / k) * k; q <= PB; q += k) a.push(q); return a; })();
+    for (const p of isob.filter(q => q >= PT && q <= PB)) { c.strokeStyle = '#3a3a3a'; c.beginPath(); c.moveTo(x0, Y(p)); c.lineTo(x1, Y(p)); c.stroke(); c.fillStyle = '#ccc'; c.textAlign = 'right'; c.fillText(String(p), x0 - 5, Y(p)); }
+    const tl = span > 120 ? 20 : ti; c.textAlign = 'center'; for (let t = Math.ceil(TMIN / tl) * tl; t <= TMAX; t += tl) { const x = X(t, PB); if (x >= x0 - 1 && x <= x1 + 1) c.fillText(String(t), x, y1 + 11); }
     c.save(); c.beginPath(); c.rect(x0, y0, x1 - x0, y1 - y0); c.clip();
     const PP: Parcel = A.mu.cape > A.ml.cape * 1.2 ? A.mu : A.ml;
     if (PP.cape > 0) { c.beginPath(); let on = false; for (const [p, t] of PP.trace) if (PP.lfc && PP.el && p <= PP.lfc && p >= PP.el) { on ? c.lineTo(X(t, p), Y(p)) : c.moveTo(X(t, p), Y(p)); on = true; } for (const l of [...L].reverse()) if (PP.lfc && PP.el && l.p <= PP.lfc && l.p >= PP.el) c.lineTo(X(l.t, l.p), Y(l.p)); c.closePath(); c.fillStyle = 'rgba(255,60,60,.22)'; c.fill(); }
@@ -105,15 +116,42 @@ export function openSounding(o: { station?: string; model?: string; lat?: number
     for (const [n, p] of [['LCL', PP.lcl.p], ['LFC', PP.lfc], ['EL', PP.el]] as const) if (p && p >= PT && p <= PB) { c.strokeStyle = c.fillStyle = '#00e5e5'; c.lineWidth = 1.5; c.beginPath(); c.moveTo(x1 - 62, Y(p)); c.lineTo(x1 - 38, Y(p)); c.stroke(); c.textAlign = 'right'; c.fillText(n, x1 - 66, Y(p)); }
     c.strokeStyle = '#fff'; c.lineWidth = 1.1; let ly = 1e9; for (const l of L) if (l.u !== null && l.v !== null && l.p >= PT && l.p <= PB && ly - Y(l.p) > 13) { ly = Y(l.p); barb(c, x1 + 12, ly, Math.atan2(-l.u, -l.v), Math.hypot(l.u, l.v), 22); }
     c.fillStyle = '#fff'; c.textAlign = 'left'; c.font = '600 13px system-ui'; c.fillText(`${data.title}  ${zlabel(data.ref)}${data.fcst ? `  F${String(data.fcst / 3600).padStart(3, '0')} valid ${zlabel(data.ref + data.fcst * 1000)}` : st.station ? '' : '  F000'}`, x0, 12);
+    if (zv) { c.font = '11px system-ui'; c.textAlign = 'left'; const t = `Zoomed ${PB.toFixed(0)}-${PT.toFixed(0)} mb, ${TMIN.toFixed(0)} to ${TMAX.toFixed(0)}°C  (double-click to reset)`; c.fillStyle = 'rgba(0,0,0,.75)'; c.fillRect(x0 + 1, y1 - 19, c.measureText(t).width + 8, 17); c.fillStyle = '#ffd24a'; c.fillText(t, x0 + 5, y1 - 10); }
     drawHodo(c, L, A, x1 - hodo - 42, y0 + 4, hodo); table(A, L); hover();
   }
-  let geo: { x0: number; x1: number; y0: number; y1: number; X: (t: number, p: number) => number; Y: (p: number) => number; P: (y: number) => number; T: (x: number, p: number) => number } | null = null, mouse: [number, number] | null = null;
-  ov.onpointermove = e => { const b = ov.getBoundingClientRect(); mouse = [e.clientX - b.left, e.clientY - b.top]; hover(); };
+  let geo: SkewGeo & { X: (t: number, p: number) => number; Y: (p: number) => number; P: (y: number) => number; T: (x: number, p: number) => number } | null = null, mouse: [number, number] | null = null;
+  const at = (e: MouseEvent): [number, number] => { const b = ov.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; };
+  const inside = ([x, y]: [number, number]) => !!geo && x >= geo.x0 && x <= geo.x1 && y >= geo.y0 && y <= geo.y1;
+  // Wheel zooms about the cursor; drag a box to zoom to it; shift-drag pans; double-click resets.
+  ov.addEventListener('wheel', e => {
+    if (!prefs.plotZoom || !geo || !data) return; const m = at(e); if (!inside(m)) return; e.preventDefault();
+    const p = geo.P(m[1]), t = geo.T(m[0], p); setZoom(zoomView(cur(), geo, t, p, m[0], m[1], Math.exp(-Math.max(-300, Math.min(300, e.deltaY)) * .0025)));
+  }, { passive: false });
+  ov.onpointerdown = e => {
+    if (!prefs.plotZoom || !geo || !data || e.button !== 0) return; const m = at(e); if (!inside(m)) return; ov.setPointerCapture(e.pointerId);
+    const p = geo.P(m[1]); drag = { mode: e.shiftKey && zv ? 'pan' : 'box', x: m[0], y: m[1], t: geo.T(m[0], p), p, mx: m[0], my: m[1] };
+  };
+  ov.onpointerup = () => {
+    const d = drag; drag = null; if (!d || !geo) { hover(); return; }
+    if (d.mode === 'box' && Math.abs(d.mx - d.x) > 8 && Math.abs(d.my - d.y) > 8) {
+      const g = geo, pt = g.P(Math.min(d.y, d.my)), pb = g.P(Math.max(d.y, d.my)), tmin = g.T(Math.min(d.x, d.mx), pb), tmax = g.T(Math.max(d.x, d.mx), pb);
+      // Respect the smallest spans by zooming with zoomView about the box centre.
+      const box: View = { pt, pb, tmin, tmax }, ok = Math.log(pb / pt) >= Math.log(1.04) && tmax - tmin >= 4;
+      setZoom(ok ? box : zoomView(cur(), g, (tmin + tmax) / 2, Math.sqrt(pt * pb), (d.x + d.mx) / 2, (d.y + d.my) / 2, 1e6));
+    } else hover();
+  };
+  ov.ondblclick = () => { if (zv) setZoom(null); };
+  ov.onpointermove = e => {
+    mouse = at(e); const d = drag;
+    if (d && geo) { d.mx = mouse[0]; d.my = mouse[1]; if (d.mode === 'pan') { setZoom(zoomView(cur(), geo, d.t, d.p, d.mx, d.my, 1)); return; } }
+    hover();
+  };
   ov.onpointerleave = () => { mouse = null; hover(); };
   /** Sampling readout: T, Td, RH, wind and height at the cursor's pressure. */
   function hover() {
     const W = ov.parentElement!.clientWidth, H = ov.parentElement!.clientHeight, dpr = devicePixelRatio || 1; ov.width = W * dpr; ov.height = H * dpr; ov.style.width = W + 'px'; ov.style.height = H + 'px';
     const c = ov.getContext('2d')!; c.scale(dpr, dpr); if (!mouse || !data || !geo) return; const [mx, my] = mouse, g = geo, L = data.levels;
+    if (drag?.mode === 'box') { c.fillStyle = 'rgba(255,210,74,.12)'; c.strokeStyle = '#ffd24a'; c.lineWidth = 1; c.setLineDash([4, 3]); c.fillRect(drag.x, drag.y, drag.mx - drag.x, drag.my - drag.y); c.strokeRect(drag.x + .5, drag.y + .5, drag.mx - drag.x, drag.my - drag.y); c.setLineDash([]); }
     if (mx < g.x0 || mx > g.x1 || my < g.y0 || my > g.y1) return;
     const p = g.P(my), sfc = L[0].p; c.strokeStyle = 'rgba(255,255,255,.55)'; c.lineWidth = 1; c.setLineDash([4, 3]); c.beginPath(); c.moveTo(g.x0, my); c.lineTo(g.x1, my); c.stroke(); c.setLineDash([]);
     const lines: [string, string][] = [[`${p.toFixed(0)} mb`, '#fff']], cur = g.T(mx, p); let wind: [number, number] | null = null;

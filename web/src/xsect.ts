@@ -6,7 +6,8 @@ import { barb, selectTimes, zlabel, type Entry, type LoadMode, type Scene } from
 import type { Display, Tool } from './display.ts';
 import { HYDRO, cm, cmapBytes, cmapNames } from './style.ts';
 import { FIELDS, KT, toRows, type XS } from './xscalc.ts';
-import { field, h, select } from './ui.ts';
+import { field, h, onPrefs, prefs, select } from './ui.ts';
+import { FULL, boxSpan, isFull, panSpan, zoomSpan, type Span } from './plotcalc.ts';
 
 export interface Baseline { a: XY; b: XY }
 /** Radar section: tilt values sampled at n points along the line. */
@@ -37,11 +38,42 @@ export class CrossSection {
   private d!: Display; private line!: Baseline; letter = localStorage.getItem('xsLetter') ?? 'A'; private model = localStorage.getItem('xsModel') ?? 'RAP13'; private img = 'rh'; private c1 = 'theta'; private c2 = 'none'; private barbs = true; private terrain = true; private top = 100; private sync = true; private cmap = '';
   private entries: Entry[] = []; private i = 0; private cache = new Map<string, XS | RX | 'busy' | Error>(); private seq = 0; private hover: { i: number; p: number } | null = null; private drawing = false; private playing = 0; private err = ''; private geo = { x0: 0, x1: 0, y0: 0, y1: 0 }; private ro: ResizeObserver; private t = 0;
   mode: LoadMode = 'Valid time seq'; tool: Tool; max = false;
+  /** Zoom window along the line (zx) and down the plot from its top (zy), as fractions of the full section. */
+  private zx: Span = FULL; private zy: Span = FULL; private drag: null | { mode: 'box' | 'pan'; x: number; y: number; mx: number; my: number; zx: Span; zy: Span } = null; private unpref: () => void = () => { };
+  private get zoomed() { return !isFull(this.zx) || !isFull(this.zy); }
+  private resetZoom() { const was = this.zoomed; this.zx = FULL; this.zy = FULL; if (was) this.controls(); this.draw(); }
+  /** Fractions of the plot box under a client point. */
+  private frac(e: MouseEvent): [number, number] { const g = this.geo, b = this.cv.getBoundingClientRect(); return [(e.clientX - b.left - g.x0) / (g.x1 - g.x0), (e.clientY - b.top - g.y0) / (g.y1 - g.y0)]; }
+  private wireZoom() {
+    const ok = (f: [number, number]) => prefs.plotZoom && !!this.data() && f[0] >= 0 && f[0] <= 1 && f[1] >= 0 && f[1] <= 1, cv = this.cv;
+    const set = (zx: Span, zy: Span) => { const was = this.zoomed; this.zx = zx; this.zy = zy; if (was !== this.zoomed) this.controls(); this.draw(); };
+    // Wheel zooms about the cursor; drag a box to zoom to it; shift-drag pans; double-click resets.
+    cv.addEventListener('wheel', e => { const f = this.frac(e); if (!ok(f)) return; e.preventDefault(); const k = Math.exp(-Math.max(-300, Math.min(300, e.deltaY)) * .0025); set(zoomSpan(this.zx, k, f[0], .01), zoomSpan(this.zy, k, f[1], .03)); }, { passive: false });
+    cv.onpointerdown = e => { const f = this.frac(e); if (e.button !== 0 || !ok(f)) return; cv.setPointerCapture(e.pointerId); this.drag = { mode: e.shiftKey && this.zoomed ? 'pan' : 'box', x: f[0], y: f[1], mx: f[0], my: f[1], zx: this.zx, zy: this.zy }; };
+    cv.onpointerup = () => {
+      const d = this.drag; this.drag = null; if (!d) return; const g = this.geo, wpx = (g.x1 - g.x0) * Math.abs(d.mx - d.x), hpx = (g.y1 - g.y0) * Math.abs(d.my - d.y);
+      if (d.mode === 'box' && wpx > 8 && hpx > 8) set(boxSpan(this.zx, d.x, d.mx, .01), boxSpan(this.zy, d.y, d.my, .03)); else this.draw();
+    };
+    cv.ondblclick = () => { if (this.zoomed) this.resetZoom(); };
+    this.unpref = onPrefs(() => { if (!prefs.plotZoom) this.resetZoom(); });
+  }
+  /** Section fractions (0..1 along the line, 0..1 down from the top) for a fraction of the plot box. */
+  private fx(f: number) { return this.zx[0] + f * (this.zx[1] - this.zx[0]); }
+  private fy(f: number) { return this.zy[0] + f * (this.zy[1] - this.zy[0]); }
+  /** Plot box pixel for section fractions. */
+  private px(a: number) { const g = this.geo; return g.x0 + (g.x1 - g.x0) * (a - this.zx[0]) / (this.zx[1] - this.zx[0]); }
+  private py(a: number) { const g = this.geo; return g.y0 + (g.y1 - g.y0) * (a - this.zy[0]) / (this.zy[1] - this.zy[0]); }
+  private boxDraw(c: CanvasRenderingContext2D) {
+    const d = this.drag, g = this.geo;
+    if (d?.mode === 'box') { const X = (f: number) => g.x0 + f * (g.x1 - g.x0), Y = (f: number) => g.y0 + f * (g.y1 - g.y0); c.fillStyle = 'rgba(255,210,74,.12)'; c.strokeStyle = '#ffd24a'; c.lineWidth = 1; c.setLineDash([4, 3]); c.fillRect(X(d.x), Y(d.y), X(d.mx) - X(d.x), Y(d.my) - Y(d.y)); c.strokeRect(X(d.x) + .5, Y(d.y) + .5, X(d.mx) - X(d.x), Y(d.my) - Y(d.y)); c.setLineDash([]); }
+    if (this.zoomed) { c.font = '11px system-ui'; c.textAlign = 'right'; c.textBaseline = 'middle'; const t = `Zoomed x${(1 / (this.zx[1] - this.zx[0])).toFixed(1)} along, x${(1 / (this.zy[1] - this.zy[0])).toFixed(1)} up  (double-click to reset)`, w = c.measureText(t).width; c.fillStyle = 'rgba(0,0,0,.75)'; c.fillRect(g.x1 - w - 8, g.y0 + 2, w + 8, 16); c.fillStyle = '#ffd24a'; c.fillText(t, g.x1 - 4, g.y0 + 10); }
+  }
   constructor(private onClose: () => void) {
     const grip = h('div', { class: 'xsgrip', title: 'Drag to resize' }), plot = h('div', { class: 'sndplot' }, this.cv, this.msg, this.read, this.note); this.el.append(grip, this.ctl, plot); this.el.style.height = Math.round(innerHeight * .45) + 'px';
     grip.onpointerdown = e => { grip.setPointerCapture(e.pointerId); grip.onpointermove = m => { this.el.style.height = Math.max(170, Math.min(innerHeight - 180, this.el.getBoundingClientRect().bottom - m.clientY)) + 'px'; }; grip.onpointerup = () => { grip.onpointermove = null; }; };
     this.ro = new ResizeObserver(() => this.draw()); this.ro.observe(plot);
-    this.cv.onpointermove = e => this.onMove(e); this.cv.onpointerleave = () => { this.hover = null; this.read.textContent = ''; this.draw(); this.d.redraw(); };
+    this.cv.onpointermove = e => { const d = this.drag; if (d) { [d.mx, d.my] = this.frac(e); if (d.mode === 'pan') { this.zx = panSpan(d.zx, d.x - d.mx); this.zy = panSpan(d.zy, d.y - d.my); } } this.onMove(e); }; this.cv.onpointerleave = () => { this.hover = null; this.read.textContent = ''; this.draw(); this.d.redraw(); };
+    this.wireZoom();
     this.tool = this.makeTool();
   }
   setModel(m: string) { this.model = m; localStorage.setItem('xsModel', m); this.src = 'model'; localStorage.setItem('xsSrc', 'model'); void this.times(); }
@@ -62,15 +94,15 @@ export class CrossSection {
     if (this.d) this.d.tools = this.d.tools.filter(t => t !== this.tool); this.d = d; d.tools.push(this.tool);
     if (!this.line) { const s = getLines()[this.letter]; this.line = s ?? this.across(90); void this.newLine(false); } d.redraw();
   }
-  close() { clearInterval(this.playing); this.ro.disconnect(); this.d.tools = this.d.tools.filter(t => t !== this.tool); this.d.redraw(); this.el.remove(); this.onClose(); }
+  close() { clearInterval(this.playing); this.ro.disconnect(); this.unpref(); this.d.tools = this.d.tools.filter(t => t !== this.tool); this.d.redraw(); this.el.remove(); this.onClose(); }
   private across(az: number): Baseline { const w = this.d.el.clientWidth, H = this.d.el.clientHeight, [lo, la] = this.d.llAt(w / 2, H / 2), L = Math.max(60e3, Math.min(3000e3, this.d.mpp * Math.min(w, H * 1.5) * .35)); return { a: dest(lo, la, az + 180, L), b: dest(lo, la, az, L) }; }
   private setLine(l: Baseline) { this.line = l; void this.newLine(); }
   private async newLine(save = true) {
     if (save) { const s = getLines(); s[this.letter] = this.line; localStorage.setItem('baselines', JSON.stringify(s)); }
-    clearTimeout(this.t); this.cache.clear(); this.hover = null; this.d.redraw(); this.draw(); if (!this.entries.length || (this.src === 'radar' && this.siteAuto)) await this.times(true); else this.need();
+    clearTimeout(this.t); this.cache.clear(); this.hover = null; this.zx = FULL; this.zy = FULL; this.d.redraw(); this.draw(); if (!this.entries.length || (this.src === 'radar' && this.siteAuto)) await this.times(true); else this.need();
   }
   private async times(keep = false) {
-    const me = ++this.seq, old = this.entries[this.i]; this.err = ''; if (!keep) { this.entries = []; this.cache.clear(); } this.draw();
+    const me = ++this.seq, old = this.entries[this.i]; this.err = ''; if (!keep) { this.entries = []; this.cache.clear(); this.zx = FULL; this.zy = FULL; } this.draw();
     try {
       let ts: Time[];
       if (this.src === 'radar') {
@@ -108,7 +140,7 @@ export class CrossSection {
     const e = this.entries[this.i], opt = (none: boolean): [string, string][] => [...(none ? [['none', 'None'] as [string, string]] : []), ...Object.entries(FIELDS).map(([k, f]) => [k, f.name] as [string, string])], re = () => { this.controls(); this.draw(); }, btn = (t: string, l: string, f: () => void, on = false) => h('button', { title: l, 'aria-label': l, class: on ? 'on' : '', onclick: f }, t), chk = (l: string, v: boolean, f: (b: boolean) => void) => { const c = h('input', { type: 'checkbox', checked: v, onchange: () => f(c.checked) }); return h('label', { class: 'field' }, c, l); };
     const srcSel = field('Source', select([...XS_MODELS, ['radar', 'Radar tilts']], this.src === 'radar' ? 'radar' : this.model, v => v === 'radar' ? this.setRadar() : this.setModel(v)));
     const tail = [chk('Follow map time', this.sync, v => { this.sync = v; if (v) this.follow(); }), btn('◀', 'Previous time', () => this.go(this.i - 1)), btn(this.playing ? '⏸' : '⟳', 'Loop the section', () => this.play(), !!this.playing), btn('▶', 'Next time', () => this.go(this.i + 1)),
-      h('span', { class: 'frame' }, e ? (this.src === 'radar' ? zlabel(e.valid) : `F${String(e.fcst / 3600).padStart(3, '0')} ${zlabel(e.valid)}`) : ''), btn(this.max ? 'Restore' : 'Maximize', 'Maximize the section', () => { this.max = !this.max; this.el.classList.toggle('max', this.max); this.controls(); }), btn('✕', 'Close cross section', () => this.close())];
+      h('span', { class: 'frame' }, e ? (this.src === 'radar' ? zlabel(e.valid) : `F${String(e.fcst / 3600).padStart(3, '0')} ${zlabel(e.valid)}`) : ''), ...(this.zoomed ? [btn('Reset zoom', 'Back to the whole section (or double-click it)', () => this.resetZoom())] : []), btn(this.max ? 'Restore' : 'Maximize', 'Maximize the section', () => { this.max = !this.max; this.el.classList.toggle('max', this.max); this.controls(); }), btn('✕', 'Close cross section', () => this.close())];
     const base = [field('Baseline', select(LET, this.letter, v => { this.letter = v; localStorage.setItem('xsLetter', v); const s = getLines()[v]; this.setLine(s ?? this.across(90)); this.controls(); })), btn('Draw', 'Draw a new baseline: press and drag on the map', () => { this.drawing = true; this.d.el.classList.add('tooling'); this.controls(); this.draw(); }, this.drawing), btn('W-E', 'West to east through the map center', () => this.setLine(this.across(90))), btn('S-N', 'South to north through the map center', () => this.setLine(this.across(0))), btn('Flip', 'Swap the two ends', () => this.setLine({ a: this.line.b, b: this.line.a }))];
     if (this.src === 'radar') {
       const near = this.sites.length ? this.nearestSites().slice(0, 12) : [];
@@ -116,13 +148,13 @@ export class CrossSection {
         field('Radar', select([['auto', `Nearest${this.siteAuto && this.site ? ` (${this.site.toUpperCase()})` : ''}`], ...near.map(({ s, d }) => [s.id, `${s.id.toUpperCase()} ${s.tdwr ? 'TDWR ' : ''}${Math.round(d / 1000)} km`] as [string, string])], this.siteAuto ? 'auto' : this.site, v => { this.siteAuto = v === 'auto'; if (!this.siteAuto) this.site = v; void this.times(); })),
         field('Product', select(Object.entries(RX_PRODS).map(([k, p]) => [k, p.name] as [string, string]), this.rprod, v => { this.rprod = v; localStorage.setItem('xsRprod', v); this.cmap = ''; void this.times(); })),
         ...base, field('Display', select([['interp', 'Interpolated'], ['beams', 'Beam by beam']], this.rmode, v => { this.rmode = v as 'interp' | 'beams'; localStorage.setItem('xsRmode', v); this.draw(); })),
-        chk('Beam paths', this.paths, v => { this.paths = v; this.draw(); }), field('Top', select([20, 30, 40, 50, 60].map(k => [String(k), `${k} kft`] as [string, string]), String(this.rtop), v => { this.rtop = +v; localStorage.setItem('xsRtop', v); this.draw(); })), ...tail);
+        chk('Beam paths', this.paths, v => { this.paths = v; this.draw(); }), field('Top', select([20, 30, 40, 50, 60].map(k => [String(k), `${k} kft`] as [string, string]), String(this.rtop), v => { this.rtop = +v; localStorage.setItem('xsRtop', v); this.zy = FULL; this.controls(); this.draw(); })), ...tail);
       return;
     }
     this.ctl.replaceChildren(h('b', {}, 'Cross Section'), srcSel,
       field('Baseline', select(LET, this.letter, v => { this.letter = v; localStorage.setItem('xsLetter', v); const s = getLines()[v]; this.setLine(s ?? this.across(90)); this.controls(); })), btn('Draw', 'Draw a new baseline: press and drag on the map', () => { this.drawing = true; this.d.el.classList.add('tooling'); this.controls(); this.draw(); }, this.drawing), btn('W-E', 'West to east through the map center', () => this.setLine(this.across(90))), btn('S-N', 'South to north through the map center', () => this.setLine(this.across(0))), btn('Flip', 'Swap the two ends', () => this.setLine({ a: this.line.b, b: this.line.a })),
-      field('Image', select(opt(true), this.img, v => { this.img = v; this.cmap = ''; re(); })), field('Colormap', select([['', 'Default'], ...cmapNames().map(n => [n, n] as [string, string])], this.cmap, v => { this.cmap = v; this.draw(); })), field('Contours', select(opt(true), this.c1, v => { this.c1 = v; re(); })), select(opt(true), this.c2, v => { this.c2 = v; re(); }), field('Top', select([['100', '100 mb'], ['200', '200 mb'], ['300', '300 mb'], ['500', '500 mb'], ['700', '700 mb']], String(this.top), v => { this.top = +v; this.draw(); })), chk('Wind', this.barbs, v => { this.barbs = v; this.draw(); }), chk('Terrain', this.terrain, v => { this.terrain = v; this.draw(); }), chk('Follow map time', this.sync, v => { this.sync = v; if (v) this.follow(); }),
-      btn('◀', 'Previous time', () => this.go(this.i - 1)), btn(this.playing ? '⏸' : '⟳', 'Loop the section', () => this.play(), !!this.playing), btn('▶', 'Next time', () => this.go(this.i + 1)), h('span', { class: 'frame' }, e ? `F${String(e.fcst / 3600).padStart(3, '0')} ${zlabel(e.valid)}` : ''), btn(this.max ? 'Restore' : 'Maximize', 'Maximize the section', () => { this.max = !this.max; this.el.classList.toggle('max', this.max); this.controls(); }), btn('✕', 'Close cross section', () => this.close()));
+      field('Image', select(opt(true), this.img, v => { this.img = v; this.cmap = ''; re(); })), field('Colormap', select([['', 'Default'], ...cmapNames().map(n => [n, n] as [string, string])], this.cmap, v => { this.cmap = v; this.draw(); })), field('Contours', select(opt(true), this.c1, v => { this.c1 = v; re(); })), select(opt(true), this.c2, v => { this.c2 = v; re(); }), field('Top', select([['100', '100 mb'], ['200', '200 mb'], ['300', '300 mb'], ['500', '500 mb'], ['700', '700 mb']], String(this.top), v => { this.top = +v; this.zy = FULL; this.controls(); this.draw(); })), chk('Wind', this.barbs, v => { this.barbs = v; this.draw(); }), chk('Terrain', this.terrain, v => { this.terrain = v; this.draw(); }), chk('Follow map time', this.sync, v => { this.sync = v; if (v) this.follow(); }),
+      btn('◀', 'Previous time', () => this.go(this.i - 1)), btn(this.playing ? '⏸' : '⟳', 'Loop the section', () => this.play(), !!this.playing), btn('▶', 'Next time', () => this.go(this.i + 1)), h('span', { class: 'frame' }, e ? `F${String(e.fcst / 3600).padStart(3, '0')} ${zlabel(e.valid)}` : ''), ...(this.zoomed ? [btn('Reset zoom', 'Back to the whole section (or double-click it)', () => this.resetZoom())] : []), btn(this.max ? 'Restore' : 'Maximize', 'Maximize the section', () => { this.max = !this.max; this.el.classList.toggle('max', this.max); this.controls(); }), btn('✕', 'Close cross section', () => this.close()));
   }
   /** Each tilt's latest sweep at or before the frame, sampled along the line. */
   private async loadRadar(e: Entry, l: Baseline): Promise<RX> {
@@ -148,36 +180,37 @@ export class CrossSection {
     const c = this.cv.getContext('2d')!; c.scale(dpr, dpr); c.fillStyle = '#000'; c.fillRect(0, 0, W, H); const e = this.entries[this.i], v = e && this.cache.get(this.key(e)), x = this.data();
     this.msg.textContent = this.drawing ? 'Press and drag on the map to draw the line' : this.err ? `Could not load times: ${this.err}` : v instanceof Error ? `Could not load: ${v.message}` : !x ? (this.src === 'radar' ? 'Loading radar tilts...' : 'Sampling the model along the line...') : ''; this.note.textContent = ''; if (!x || !e) return;
     if ('rng' in x) { this.drawRadar(c, W, H, x, e); return; }
-    const g = this.geo = { x0: 48, x1: W - 62, y0: 26, y1: H - 34 }, pB = 1050, R = 160, X = (i: number) => g.x0 + (g.x1 - g.x0) * i / (x.n - 1), Y = (p: number) => g.y0 + (g.y1 - g.y0) * Math.log(p / this.top) / Math.log(pB / this.top), notes: string[] = [];
+    const g = this.geo = { x0: 48, x1: W - 62, y0: 26, y1: H - 34 }, pB = 1050, R = 160, X = (i: number) => this.px(i / (x.n - 1)), Y = (p: number) => this.py(Math.log(p / this.top) / Math.log(pB / this.top)), YR = (row: number) => this.py(row / (R - 1)), notes: string[] = [];
+    const vis = (y: number) => y >= g.y0 - .5 && y <= g.y1 + .5, iA = Math.max(0, Math.floor(this.zx[0] * (x.n - 1))), iB = Math.min(x.n - 1, Math.ceil(this.zx[1] * (x.n - 1)));
     const get = (k: string) => { const f = FIELDS[k]; if (!f) return null; if (f.need.some(n => !x.f[n])) { notes.push(`${this.model} has no data for ${f.name}`); return null; } return { f, rows: toRows(x, f.fn(x), R, this.top, pB) }; };
     c.save(); c.beginPath(); c.rect(g.x0, g.y0, g.x1 - g.x0, g.y1 - g.y0); c.clip();
     const im = get(this.img);
     if (im) {
       const w = Math.max(2, Math.round(g.x1 - g.x0)), hh = Math.max(2, Math.round(g.y1 - g.y0)), id = c.createImageData(w, hh), cm = cmapBytes(this.cmap || im.f.cmap);
-      for (let y = 0; y < hh; y++) { const fr = y / (hh - 1) * (R - 1), r0 = Math.min(R - 2, Math.floor(fr)), fy = fr - r0; for (let px = 0; px < w; px++) { const fi = px / (w - 1) * (x.n - 1), i0 = Math.min(x.n - 2, Math.floor(fi)), fx = fi - i0, k = r0 * x.n + i0, val = (im.rows[k] * (1 - fx) + im.rows[k + 1] * fx) * (1 - fy) + (im.rows[k + x.n] * (1 - fx) + im.rows[k + x.n + 1] * fx) * fy; if (val !== val) continue; const q = Math.max(1, Math.min(254, Math.round((val - im.f.min) / (im.f.max - im.f.min) * 255))) * 4, o = (y * w + px) * 4; id.data[o] = cm[q]; id.data[o + 1] = cm[q + 1]; id.data[o + 2] = cm[q + 2]; id.data[o + 3] = cm[q + 3]; } }
+      for (let y = 0; y < hh; y++) { const fr = this.fy(y / (hh - 1)) * (R - 1), r0 = Math.min(R - 2, Math.floor(fr)), fy = fr - r0; for (let px = 0; px < w; px++) { const fi = this.fx(px / (w - 1)) * (x.n - 1), i0 = Math.min(x.n - 2, Math.floor(fi)), fx = fi - i0, k = r0 * x.n + i0, val = (im.rows[k] * (1 - fx) + im.rows[k + 1] * fx) * (1 - fy) + (im.rows[k + x.n] * (1 - fx) + im.rows[k + x.n + 1] * fx) * fy; if (val !== val) continue; const q = Math.max(1, Math.min(254, Math.round((val - im.f.min) / (im.f.max - im.f.min) * 255))) * 4, o = (y * w + px) * 4; id.data[o] = cm[q]; id.data[o + 1] = cm[q + 1]; id.data[o + 2] = cm[q + 2]; id.data[o + 3] = cm[q + 3]; } }
       const t = h('canvas', { width: w, height: hh }); t.getContext('2d')!.putImageData(id, 0, 0); c.drawImage(t, g.x0, g.y0, g.x1 - g.x0, g.y1 - g.y0);
     }
     const taken: XY[] = [];
     const con = (k: string, col: string) => {
       const s = get(k); if (!s) return; let lo = 1e9, hi = -1e9; for (const q of s.rows) if (q === q) { lo = Math.min(lo, q); hi = Math.max(hi, q); } if (hi < lo) return; if (s.f.cap) hi = Math.min(hi, s.f.cap); const st = (hi - lo) / s.f.step > 45 ? niceInterval(hi - lo, 25) : s.f.step, lv: number[] = []; for (let q = Math.ceil(lo / st) * st; q <= hi; q += st) if (!s.f.cap || q <= s.f.cap) lv.push(q);
       c.font = '11px Menlo, monospace'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.lineWidth = 1.4;
-      for (const l of contours(s.rows, x.n, R, lv)) { const pt = (j: number): XY => [X(l.pts[j]), g.y0 + (g.y1 - g.y0) * l.pts[j + 1] / (R - 1)]; c.strokeStyle = col; c.setLineDash(l.level < 0 ? [5, 4] : []); c.beginPath(); for (let j = 0; j < l.pts.length; j += 2) j ? c.lineTo(...pt(j)) : c.moveTo(...pt(j)); c.stroke(); c.setLineDash([]); if (l.pts.length > 40) { const [a, b] = pt(Math.floor(l.pts.length / 4) * 2 * (Math.round(l.level / st) % 2 ? 1 : .5) & ~1), t = String(+l.level.toFixed(1)), m = c.measureText(t).width; if (taken.some(z => Math.abs(z[0] - a) < 44 && Math.abs(z[1] - b) < 15)) continue; taken.push([a, b]); c.fillStyle = 'rgba(0,0,0,.75)'; c.fillRect(a - m / 2 - 2, b - 7, m + 4, 14); c.fillStyle = col; c.fillText(t, a, b); } }
+      for (const l of contours(s.rows, x.n, R, lv)) { const pt = (j: number): XY => [X(l.pts[j]), YR(l.pts[j + 1])]; c.strokeStyle = col; c.setLineDash(l.level < 0 ? [5, 4] : []); c.beginPath(); for (let j = 0; j < l.pts.length; j += 2) j ? c.lineTo(...pt(j)) : c.moveTo(...pt(j)); c.stroke(); c.setLineDash([]); if (l.pts.length > 40) { const [a, b] = pt(Math.floor(l.pts.length / 4) * 2 * (Math.round(l.level / st) % 2 ? 1 : .5) & ~1), t = String(+l.level.toFixed(1)), m = c.measureText(t).width; if (taken.some(z => Math.abs(z[0] - a) < 44 && Math.abs(z[1] - b) < 15)) continue; taken.push([a, b]); c.fillStyle = 'rgba(0,0,0,.75)'; c.fillRect(a - m / 2 - 2, b - 7, m + 4, 14); c.fillStyle = col; c.fillText(t, a, b); } }
     };
     con(this.c1, '#ffff00'); con(this.c2, '#00ffff');
-    if (this.barbs && x.f.uW && x.f.vW) { c.strokeStyle = '#fff'; c.lineWidth = 1.1; let ly = 1e9; x.levels.forEach((p, k) => { if (p < this.top || ly - Y(p) < 26) return; ly = Y(p); const st = Math.max(1, Math.round(38 / ((g.x1 - g.x0) / x.n))); for (let i = Math.floor(st / 2); i < x.n; i += st) { if (this.terrain && x.ps[i] < p) continue; const u = x.f.uW[k * x.n + i], w = x.f.vW[k * x.n + i]; if (u === u && w === w) barb(c, X(i), ly, Math.atan2(-u, -w), Math.hypot(u, w) * KT, 20); } }); }
+    if (this.barbs && x.f.uW && x.f.vW) { c.strokeStyle = '#fff'; c.lineWidth = 1.1; let ly = 1e9; x.levels.forEach((p, k) => { if (p < this.top || ly - Y(p) < 26 || !vis(Y(p))) return; ly = Y(p); const st = Math.max(1, Math.round(38 / ((g.x1 - g.x0) / (x.n * (this.zx[1] - this.zx[0]))))); for (let i = iA + Math.floor(st / 2); i <= iB; i += st) { if (this.terrain && x.ps[i] < p) continue; const u = x.f.uW[k * x.n + i], w = x.f.vW[k * x.n + i]; if (u === u && w === w) barb(c, X(i), ly, Math.atan2(-u, -w), Math.hypot(u, w) * KT, 20); } }); }
     const hasT = x.ps.some(q => q === q); if (this.terrain && hasT) { c.beginPath(); c.moveTo(g.x0, g.y1 + 2); for (let i = 0; i < x.n; i++) c.lineTo(X(i), Y(Math.min(pB, x.ps[i] === x.ps[i] ? x.ps[i] : pB))); c.lineTo(g.x1, g.y1 + 2); c.closePath(); c.fillStyle = '#4a3522'; c.fill(); c.strokeStyle = '#b98d5a'; c.lineWidth = 1.5; c.stroke(); }
     if (this.terrain && !hasT) notes.push('no terrain in this model: values below ground are not masked'); if (x.levels.length < 10) notes.push(`only ${x.levels.length} pressure levels on this EDEX: vertical detail is coarse`);
     if (this.hover) { c.strokeStyle = '#fff'; c.lineWidth = 1; c.setLineDash([3, 3]); c.beginPath(); c.moveTo(X(this.hover.i), g.y0); c.lineTo(X(this.hover.i), g.y1); c.moveTo(g.x0, Y(this.hover.p)); c.lineTo(g.x1, Y(this.hover.p)); c.stroke(); c.setLineDash([]); }
     c.restore(); c.strokeStyle = '#888'; c.lineWidth = 1; c.strokeRect(g.x0, g.y0, g.x1 - g.x0, g.y1 - g.y0); c.font = '11px system-ui'; c.fillStyle = '#ddd'; c.textBaseline = 'middle';
-    let lp = 1e9; for (const p of [1000, 925, 850, 700, 600, 500, 400, 300, 250, 200, 150, 100]) if (p >= this.top && lp - Y(p) > 12) { lp = Y(p); c.textAlign = 'right'; c.fillText(String(p), g.x0 - 5, Y(p)); c.strokeStyle = '#777'; c.beginPath(); c.moveTo(g.x0 - 3, Y(p)); c.lineTo(g.x0, Y(p)); c.stroke(); }
-    if (x.f.GH) { c.textAlign = 'left'; const m = Math.floor(x.n / 2); let ly = 1e9; x.levels.forEach((p, k) => { const z = x.f.GH[k * x.n + m]; if (p < this.top || z !== z || ly - Y(p) < 22) return; ly = Y(p); c.fillText(`${(z * 3.28084 / 1000).toFixed(z < 3000 ? 1 : 0)} kft`, g.x1 + 5, Y(p)); }); }
-    c.textAlign = 'center'; c.font = 'bold 14px system-ui'; c.fillStyle = '#fff'; c.fillText(this.letter, g.x0, g.y1 + 12); c.fillText(this.letter + "'", g.x1, g.y1 + 12); c.font = '11px system-ui'; c.fillStyle = '#ccc'; const nT = Math.max(2, Math.floor((g.x1 - g.x0) / 130)); for (let j = 0; j <= nT; j++) { const i = Math.round(j / nT * (x.n - 1)); const off = j === 0 ? 34 : j === nT ? -34 : 0; c.fillText(`${Math.abs(x.lat[i]).toFixed(1)}${x.lat[i] < 0 ? 'S' : 'N'} ${Math.abs(x.lon[i]).toFixed(1)}${x.lon[i] < 0 ? 'W' : 'E'}`, X(i) + off, g.y1 + (off ? 26 : 12)); }
+    let lp = 1e9; for (const p of [1050, 1000, 975, 950, 925, 900, 875, 850, 825, 800, 775, 750, 700, 650, 600, 550, 500, 450, 400, 350, 300, 250, 200, 150, 100]) if (p >= this.top && vis(Y(p)) && lp - Y(p) > 12 && (this.zy[1] - this.zy[0] < .6 || ![1050, 975, 950, 900, 875, 825, 800, 775, 750, 650, 550, 450, 350].includes(p))) { lp = Y(p); c.textAlign = 'right'; c.fillText(String(p), g.x0 - 5, Y(p)); c.strokeStyle = '#777'; c.beginPath(); c.moveTo(g.x0 - 3, Y(p)); c.lineTo(g.x0, Y(p)); c.stroke(); }
+    if (x.f.GH) { c.textAlign = 'left'; const m = Math.round(this.fx(.5) * (x.n - 1)); let ly = 1e9; x.levels.forEach((p, k) => { const z = x.f.GH[k * x.n + m]; if (p < this.top || z !== z || ly - Y(p) < 22 || !vis(Y(p))) return; ly = Y(p); c.fillText(`${(z * 3.28084 / 1000).toFixed(z < 3000 ? 1 : 0)} kft`, g.x1 + 5, Y(p)); }); }
+    c.textAlign = 'center'; c.font = 'bold 14px system-ui'; c.fillStyle = '#fff'; if (this.zx[0] <= 0) c.fillText(this.letter, g.x0, g.y1 + 12); if (this.zx[1] >= 1) c.fillText(this.letter + "'", g.x1, g.y1 + 12); c.font = '11px system-ui'; c.fillStyle = '#ccc'; const nT = Math.max(2, Math.floor((g.x1 - g.x0) / 130)); for (let j = 0; j <= nT; j++) { const i = Math.round(this.fx(j / nT) * (x.n - 1)); const off = j === 0 ? 34 : j === nT ? -34 : 0; c.fillText(`${Math.abs(x.lat[i]).toFixed(1)}${x.lat[i] < 0 ? 'S' : 'N'} ${Math.abs(x.lon[i]).toFixed(1)}${x.lon[i] < 0 ? 'W' : 'E'}`, X(i) + off, g.y1 + (off ? 26 : 12)); }
     c.textAlign = 'left'; c.font = '12px Menlo, monospace'; let tx = g.x0; const lab = (t: string, col: string) => { c.fillStyle = col; c.fillText(t, tx, 13); tx += c.measureText(t).width + 18; }; lab(`${this.model} ${zlabel(e.ref)} F${String(e.fcst / 3600).padStart(3, '0')}`, '#fff'); for (const [k, col] of [[this.img, '#ddd'], [this.c1, '#ffff00'], [this.c2, '#00ffff']]) if (FIELDS[k]) lab(`${FIELDS[k].name} (${FIELDS[k].unit})`, col); lab(`${(x.length / 1852).toFixed(0)} nm`, '#aaa');
-    this.note.textContent = [...new Set(notes)].join('.  ');
+    this.boxDraw(c); this.note.textContent = [...new Set(notes)].join('.  ');
   }
   /** Reflectivity section: interpolated between tilts, or each tilt as a band one beam wide. */
   private drawRadar(c: CanvasRenderingContext2D, W: number, H: number, x: RX, e: Entry) {
-    const g = this.geo = { x0: 52, x1: W - 70, y0: 26, y1: H - 34 }, top = this.rtop * KFT, X = (i: number) => g.x0 + (g.x1 - g.x0) * i / (x.n - 1), Y = (z: number) => g.y1 - (g.y1 - g.y0) * z / top;
+    const g = this.geo = { x0: 52, x1: W - 70, y0: 26, y1: H - 34 }, top = this.rtop * KFT, X = (i: number) => this.px(i / (x.n - 1)), Y = (z: number) => this.py(1 - z / top);
     const P = RX_PRODS[x.prod], isZ = x.prod === 'z', show = (d: number) => isZ ? d >= 5 : d > EMPTY;
     const cmap = cmapBytes(this.cmap || cm(P.cmap)), col = (v: number) => { const k = Math.max(0, Math.min(255, Math.round((v - P.min) / (P.max - P.min) * 255))) * 4; return [cmap[k], cmap[k + 1], cmap[k + 2], cmap[k + 3]]; };
     const vk = (i: number) => x.vals.map(a => a[i]);
@@ -185,12 +218,12 @@ export class CrossSection {
     if (this.rmode === 'interp') {
       const w = Math.max(2, Math.round(g.x1 - g.x0)), hh = Math.max(2, Math.round(g.y1 - g.y0)), id = c.createImageData(w, hh);
       for (let px = 0; px < w; px++) {
-        const i = Math.round(px / (w - 1) * (x.n - 1)), v = vk(i), r = x.rng[i]; if (v.every(q => Number.isNaN(q))) continue;
-        for (let y = 0; y < hh; y++) { const z = top * (1 - y / (hh - 1)), d = between(z, r, x.elevs, v, P.cat); if (!show(d)) continue; const k = (y * w + px) * 4, cc = col(d); id.data[k] = cc[0]; id.data[k + 1] = cc[1]; id.data[k + 2] = cc[2]; id.data[k + 3] = cc[3]; }
+        const i = Math.round(this.fx(px / (w - 1)) * (x.n - 1)), v = vk(i), r = x.rng[i]; if (v.every(q => Number.isNaN(q))) continue;
+        for (let y = 0; y < hh; y++) { const z = top * (1 - this.fy(y / (hh - 1))), d = between(z, r, x.elevs, v, P.cat); if (!show(d)) continue; const k = (y * w + px) * 4, cc = col(d); id.data[k] = cc[0]; id.data[k + 1] = cc[1]; id.data[k + 2] = cc[2]; id.data[k + 3] = cc[3]; }
       }
       const t = h('canvas', { width: w, height: hh }); t.getContext('2d')!.putImageData(id, 0, 0); c.drawImage(t, g.x0, g.y0, g.x1 - g.x0, g.y1 - g.y0);
     } else {
-      const cw = (g.x1 - g.x0) / (x.n - 1) + .6;
+      const cw = (g.x1 - g.x0) / ((x.n - 1) * (this.zx[1] - this.zx[0])) + .6;
       for (let k = x.elevs.length - 1; k >= 0; k--) for (let i = 0; i < x.n; i++) {
         const v = x.vals[k][i]; if (!show(v)) continue; const zc = beamHeight(x.rng[i], x.elevs[k]), hw = halfWidth(x.rng[i]), cc = col(v);
         c.fillStyle = `rgba(${cc[0]},${cc[1]},${cc[2]},${cc[3] / 255})`; c.fillRect(X(i) - cw / 2, Y(zc + hw), cw, Math.max(1, Y(zc - hw) - Y(zc + hw)));
@@ -206,13 +239,13 @@ export class CrossSection {
     c.restore();
     c.strokeStyle = '#888'; c.lineWidth = 1; c.strokeRect(g.x0, g.y0, g.x1 - g.x0, g.y1 - g.y0); c.font = '11px system-ui'; c.fillStyle = '#ddd'; c.textBaseline = 'middle';
     // Height axis (above the radar) and tilt labels at the right end of each beam.
-    const step = this.rtop > 40 ? 10 : 5; c.textAlign = 'right'; for (let k = 0; k <= this.rtop; k += step) { c.fillText(`${k}`, g.x0 - 6, Y(k * KFT)); c.strokeStyle = '#333'; c.beginPath(); c.moveTo(g.x0, Y(k * KFT)); c.lineTo(g.x1, Y(k * KFT)); c.stroke(); }
+    const zLo = this.rtop * (1 - this.zy[1]), zHi = this.rtop * (1 - this.zy[0]), step = niceInterval(zHi - zLo, 7); c.textAlign = 'right'; for (let k = Math.ceil(zLo / step - 1e-9) * step; k <= zHi + 1e-9; k += step) { c.fillText(`${+k.toFixed(1)}`, g.x0 - 6, Y(k * KFT)); c.strokeStyle = '#333'; c.beginPath(); c.moveTo(g.x0, Y(k * KFT)); c.lineTo(g.x1, Y(k * KFT)); c.stroke(); }
     c.save(); c.translate(13, (g.y0 + g.y1) / 2); c.rotate(-Math.PI / 2); c.textAlign = 'center'; c.fillText('kft above radar', 0, 0); c.restore();
     c.textAlign = 'left'; c.fillStyle = '#aaa'; let ly = 1e9;
-    for (let k = x.elevs.length - 1; k >= 0; k--) { let i = x.n - 1; while (i > 0 && Number.isNaN(x.vals[k][i])) i--; const y = Y(beamHeight(x.rng[i], x.elevs[k])); if (y < g.y0 || y > g.y1 || Math.abs(ly - y) < 11) continue; ly = y; c.fillText(`${x.elevs[k].toFixed(1)}°`, g.x1 + 4, y); }
+    const iEnd = Math.min(x.n - 1, Math.floor(this.zx[1] * (x.n - 1))); for (let k = x.elevs.length - 1; k >= 0; k--) { let i = iEnd; while (i > 0 && Number.isNaN(x.vals[k][i])) i--; const y = Y(beamHeight(x.rng[i], x.elevs[k])); if (y < g.y0 || y > g.y1 || Math.abs(ly - y) < 11) continue; ly = y; c.fillText(`${x.elevs[k].toFixed(1)}°`, g.x1 + 4, y); }
     // Distance along the line and the ends.
-    c.textAlign = 'center'; c.font = 'bold 14px system-ui'; c.fillStyle = '#fff'; c.fillText(this.letter, g.x0, g.y1 + 12); c.fillText(this.letter + "'", g.x1, g.y1 + 12);
-    c.font = '11px system-ui'; c.fillStyle = '#ccc'; const nT = Math.max(2, Math.floor((g.x1 - g.x0) / 120)); for (let j = 1; j < nT; j++) { const f = j / nT; c.fillText(`${Math.round(x.along * f / 1000)} km`, g.x0 + (g.x1 - g.x0) * f, g.y1 + 12); }
+    c.textAlign = 'center'; c.font = 'bold 14px system-ui'; c.fillStyle = '#fff'; if (this.zx[0] <= 0) c.fillText(this.letter, g.x0, g.y1 + 12); if (this.zx[1] >= 1) c.fillText(this.letter + "'", g.x1, g.y1 + 12);
+    c.font = '11px system-ui'; c.fillStyle = '#ccc'; const nT = Math.max(2, Math.floor((g.x1 - g.x0) / 120)); for (let j = 1; j < nT; j++) { const f = j / nT, km = x.along * this.fx(f) / 1000; c.fillText(`${km < 20 && this.zoomed ? km.toFixed(1) : Math.round(km)} km`, g.x0 + (g.x1 - g.x0) * f, g.y1 + 12); }
     // Colour bar.
     const lo = isZ ? 5 : P.cat ? 0 : P.min, hi = isZ ? 80 : P.cat ? 150 : P.max, bx = g.x1 + 38, by0 = g.y0, by1 = g.y1, BY = (v: number) => by1 - (by1 - by0) * (v - lo) / (hi - lo);
     for (let j = 0; j < 200; j++) { const v = lo + (hi - lo) * j / 199, cc = col(P.cat ? Math.round(v / 10) * 10 : v); c.fillStyle = `rgb(${cc[0]},${cc[1]},${cc[2]})`; c.fillRect(bx, BY(v) - 2, 10, 3); }
@@ -224,13 +257,13 @@ export class CrossSection {
     if (x.elevs.length < 8) notes.push(`EDEX has ${x.elevs.length} ${P.name} tilts for ${x.site.toUpperCase()}: nothing above the ${x.elevs[x.elevs.length - 1].toFixed(1)}° beam`);
     if (far > 230e3) notes.push('beams are wide and high far from the radar');
     if (x.prod === 'v') notes.push('velocity is along each beam: negative toward the radar, positive away');
-    this.note.textContent = notes.join('.  '); void e;
+    this.boxDraw(c); this.note.textContent = notes.join('.  '); void e;
   }
   private moveRadar(ev: PointerEvent, x: RX) {
     const g = this.geo, b = this.cv.getBoundingClientRect(), fx = (ev.clientX - b.left - g.x0) / (g.x1 - g.x0), fy = (ev.clientY - b.top - g.y0) / (g.y1 - g.y0);
     if (fx < 0 || fx > 1 || fy < 0 || fy > 1) { this.hover = null; this.read.textContent = ''; }
     else {
-      const i = Math.round(fx * (x.n - 1)), z = this.rtop * KFT * (1 - fy), r = x.rng[i], v = x.vals.map(a => a[i]), P = RX_PRODS[x.prod], d = between(z, r, x.elevs, v, P.cat); this.hover = { i, p: z };
+      const i = Math.round(this.fx(fx) * (x.n - 1)), z = this.rtop * KFT * (1 - this.fy(fy)), r = x.rng[i], v = x.vals.map(a => a[i]), P = RX_PRODS[x.prod], d = between(z, r, x.elevs, v, P.cat); this.hover = { i, p: z };
       const val = x.prod === 'z' ? (d >= 5 ? `${d.toFixed(1)} dBZ` : 'no echo') : !(d > EMPTY) ? 'no data' : P.cat ? HYDRO[Math.round(d)] ?? `class ${d}` : `${P.name.replace(/ \(.*/, '')} ${d.toFixed(P.dec)}${P.unit ? ' ' + P.unit : ''}`;
       let near = -1; x.elevs.forEach((el, k) => { if (!Number.isNaN(v[k]) && (near < 0 || Math.abs(beamHeight(r, el) - z) < Math.abs(beamHeight(r, x.elevs[near]) - z))) near = k; });
       const parts = [`${(z / KFT).toFixed(1)} kft`, `${(r / 1852).toFixed(0)} nm from ${x.site.toUpperCase()}`, `${x.lat[i].toFixed(2)}, ${x.lon[i].toFixed(2)}`, Number.isNaN(d) ? 'not sampled' : val];
@@ -241,7 +274,7 @@ export class CrossSection {
   }
   private onMove(ev: PointerEvent) {
     const x = this.data(), g = this.geo; if (!x) return; if ('rng' in x) { this.moveRadar(ev, x); return; } const b = this.cv.getBoundingClientRect(), fx = (ev.clientX - b.left - g.x0) / (g.x1 - g.x0), fy = (ev.clientY - b.top - g.y0) / (g.y1 - g.y0); if (fx < 0 || fx > 1 || fy < 0 || fy > 1) { this.hover = null; this.read.textContent = ''; } else {
-      const i = Math.round(fx * (x.n - 1)), p = this.top * Math.pow(1050 / this.top, fy); this.hover = { i, p }; let k = x.levels.findIndex((l, j) => j + 1 < x.levels.length && l >= p && x.levels[j + 1] <= p); const w = k < 0 ? 0 : Math.log(x.levels[k] / p) / Math.log(x.levels[k] / x.levels[k + 1]);
+      const i = Math.round(this.fx(fx) * (x.n - 1)), p = this.top * Math.pow(1050 / this.top, this.fy(fy)); this.hover = { i, p }; let k = x.levels.findIndex((l, j) => j + 1 < x.levels.length && l >= p && x.levels[j + 1] <= p); const w = k < 0 ? 0 : Math.log(x.levels[k] / p) / Math.log(x.levels[k] / x.levels[k + 1]);
       const s = (v: Float32Array) => k < 0 ? NaN : v[k * x.n + i] * (1 - w) + v[(k + 1) * x.n + i] * w, parts = [`${p.toFixed(0)} mb`]; if (x.f.GH) { const z = s(x.f.GH); if (z === z) parts.push(`${(z * 3.28084).toFixed(0)} ft`); } parts.push(`${x.lat[i].toFixed(2)}, ${x.lon[i].toFixed(2)}`);
       if (x.ps[i] < p && this.terrain) parts.push('below ground'); else { for (const f of new Set([this.img, this.c1, this.c2])) if (FIELDS[f] && FIELDS[f].need.every(n => x.f[n])) { const v = s(FIELDS[f].fn(x)); if (v === v) parts.push(`${FIELDS[f].name} ${v.toFixed(1)} ${FIELDS[f].unit}`); } if (x.f.uW && x.f.vW) { const u = s(x.f.uW), v = s(x.f.vW); if (u === u) parts.push(`${String(Math.round(((Math.atan2(-u, -v) * 180 / Math.PI + 360) % 360) / 5) * 5 || 360).padStart(3, '0')}° ${(Math.hypot(u, v) * KT).toFixed(0)} kt`); } }
       this.read.textContent = parts.join('   ');

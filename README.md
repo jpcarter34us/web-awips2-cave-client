@@ -61,6 +61,13 @@ File > Cache can purge the gateway's cache. Anyone who can reach the gateway can
   centres; velocity and dual-pol do not blend into empty beams, and HC takes the nearer beam) or Beam by beam (each tilt one
   beam wide), with optional beam paths. EDEX has only the lowest Level 3 tilts (often 0.5° to about 3°; velocity often
   only three), so tall storms near the radar are cut off above the top beam.
+- **Zoom in the Skew-T and cross sections**: the mouse wheel zooms about the cursor, dragging draws a box to zoom to,
+  shift-drag pans and double-click (or Reset zoom) goes back to the full plot. The Skew-T grid and pressure labels get
+  finer as you zoom. On by default; turn it off in CAVE → Preferences → Display or Options → Zoom in Skew-T / Cross Section.
+- **Load log**: click the loading readout in the status bar (it reads "Load log" when idle). It lists each product in
+  each pane with how many of its frames have loaded, are waiting or failed (hover for the errors), and every request to
+  the gateway: queued, loading, done or failed, with time queued, load time and size. Filter to Pending or Failed, Pause
+  to read it, Clear finished to empty it.
 - **Storm tracks (STI)**: each WSR-88D's radar menu → Storm Tracks (STI), or Z + Storm Tracks. Shows each cell the
   radar tracks: past positions (dots, from earlier volumes), the current cell with its ID, and the path ahead with a cross
   every 15 minutes, solid where the RPG forecast it and dashed where extrapolated from the cell's motion to 60 minutes.
@@ -113,6 +120,7 @@ fetches those and caches them for a few minutes, so it needs outbound HTTPS to t
 | `web/src/upperair.ts`, `plotcalc.ts` | Upper air station plots; height coding and Skew-T view limits |
 | `server/xsect.py`, `web/src/xsect.ts`, `xscalc.ts` | Cross sections: sampling, pane and baselines, derived fields |
 | `server/rgb.py` | GOES multi-channel RGB composites (GeoColor, Airmass and others) |
+| `web/src/activity.ts` | Load log window: products' frame status and the gateway request log (`api.ts`) |
 | `web/src/storms.ts`, `stormcalc.ts` | Radar storm tracks (STI): drawing, hover and click; paths and places ahead |
 | `web/src/sites.ts` | Clickable RAOB and WSR-88D site layers |
 | `web/src/warngen.ts` | Practice WarnGen. Text only; nothing can be transmitted |

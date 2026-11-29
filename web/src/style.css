@@ -34,3 +34,12 @@ button,select,input,textarea{font:inherit;color:inherit}:focus-visible{outline:2
 .lay{display:inline-grid;gap:1px;width:14px;height:12px;vertical-align:-2px}.lay i{background:currentColor;opacity:.75}
 .toolbar button:has(>.lay){padding-left:5px;padding-right:5px}
 .stormlist button{font:12px var(--mono);white-space:pre;text-align:left}.stormlist button.major{font-weight:700;color:#fff6a0}
+/* Load activity window */
+.status .sload{background:none;border:0;padding:0 4px;color:inherit;cursor:pointer;font-size:12px;text-decoration:underline dotted #888}.status .sload.idle{color:var(--dim)}.status .sload:hover{color:#fff}
+.actprod{display:flex;flex-direction:column;max-height:34%;overflow:auto;background:var(--bg2);border:1px solid var(--line);flex-shrink:0}
+.actrow{display:grid;grid-template-columns:52px 1fr 90px 56px 110px;gap:8px;align-items:center;padding:3px 8px;font-size:12px;border-bottom:1px solid #2a2d32}
+.actbar{height:7px;background:#2a2d32;border-radius:3px;overflow:hidden}.actbar i{display:block;height:100%;background:#4fa3ff}.actbar i.bad{background:#ff8c3a}
+.actlist{min-height:120px}.actreq{display:grid;grid-template-columns:62px 70px 1fr 190px 64px;gap:8px;align-items:center;padding:2px 8px;font-size:12px;border-bottom:1px solid #2a2d32}
+.actname{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.actpane,.dim{color:var(--dim)}
+.actst{font-size:11px;font-weight:600}.actst.q{color:#c9b45a}.actst.a{color:#4fa3ff}.actst.d{color:#6fcf6f}.actst.e{color:#ff8c3a}
+.acterr{grid-column:3/-1;color:#ff8c3a;font-size:11px;overflow-wrap:anywhere}

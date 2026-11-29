@@ -248,5 +248,15 @@ export class Display {
     const a = this.px2m(p[0], p[1], r); this.cx += b[0] - a[0]; this.cy += b[1] - a[1]; this.redraw();
   }
   /** Progress of the current loop, for the status bar. */
+  /** Per-frame load state of one product, for the load activity window. */
+  frameStatus(r: Resource) {
+    const keep = this.idx, seen = new Set<string>(), out = { total: 0, loaded: 0, failed: 0, waiting: 0, errors: [] as string[] };
+    const n = Math.max(1, this.frames.length);
+    for (let i = 0; i < n; i++) {
+      this.idx = i; const e = this.entryFor(r); if (!e) continue; const k = r.key(e); if (seen.has(k)) continue; seen.add(k); out.total++;
+      const err = r.errorFor(e); if (err) { out.failed++; out.errors.push(err); } else if (r.payload(e) !== undefined) out.loaded++; else out.waiting++;
+    }
+    this.idx = keep; return out;
+  }
   progress(): [number, number] { const b = this.base; return b ? [this.frames.filter(f => b.loaded(f)).length, this.frames.length] : [0, 0]; }
 }
