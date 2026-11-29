@@ -82,10 +82,11 @@ File > Cache can purge the gateway's cache. Anyone who can reach the gateway can
   sections), a tap clicks (storms, sites), a double tap pins a sample readout at that spot (double tap again to unpin; a
   tap moves it), a long press opens the map menu (on a legend, its product menu) and a quick two-finger tap zooms out. In
   the Skew-T and cross sections a double tap resets the zoom. Phones start with the side panes hidden (CAVE → Side panes
-  shows them). CAVE → Preferences → Touch screens shows the detected device and turns gestures, the double-tap action
+  shows them). CAVE → Preferences → Mobile and touch shows the detected device and turns gestures, the double-tap action
   (pin a sample, zoom in or nothing) and the phone side-pane default on or off. iPads report themselves as Macs, so an
   iPad is recognised by its touch points.
-  Phones (and any window under 600 px wide or 500 px tall) use a compact layout: the menus scroll sideways on one row,
+  **Mobile layout** (View → Mobile Layout, or Preferences → Mobile and touch) is Automatic by default: phones and any
+  window under 600 px wide or 500 px tall use a compact layout; On forces it everywhere and Off never uses it. The compact layout: the menus scroll sideways on one row,
   the toolbar keeps only previous / loop / next, the frame time and Sample, and **⋯** shows the rest (scale, Clear, load
   mode, frame count, layouts, Image, WarnGen, NSHARP, Browser, Cross Section). The status bar drops the server name.
 - **Load log**: click the loading readout in the status bar (it reads "Load log" when idle). It lists each product in

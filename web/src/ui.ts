@@ -51,6 +51,7 @@ export function range(min: number, max: number, step: number, val: number, on: (
 export const device: Device = typeof navigator === 'undefined' ? classify('', 0, false, 1920, 1080)
   : classify(navigator.userAgent, navigator.maxTouchPoints ?? 0, matchMedia('(pointer: coarse)').matches, screen.width, screen.height);
 export type DblTap = 'sample' | 'zoom' | 'off';
+export type MobileMode = 'auto' | 'on' | 'off';
 /** User preferences kept in the browser. */
 export const prefs = {
   /** Wheel and box zoom in the Skew-T and cross sections (on unless turned off). */
@@ -62,6 +63,9 @@ export const prefs = {
   /** What a double tap on the map does: pin a sample readout (default), zoom in, or nothing. */
   get dblTap(): DblTap { const v = localStorage.getItem('dblTap'); return v === 'zoom' || v === 'off' ? v : 'sample'; },
   set dblTap(v: DblTap) { localStorage.setItem('dblTap', v); listeners.forEach(f => f()); },
+  /** Mobile layout (compact toolbar, side panes hidden): automatic on phones and small windows, always on, or off. */
+  get mobile(): MobileMode { const v = localStorage.getItem('mobileMode'); return v === 'on' || v === 'off' ? v : 'auto'; },
+  set mobile(v: MobileMode) { localStorage.setItem('mobileMode', v); listeners.forEach(f => f()); },
   /** Start with the side panes hidden on phones (on unless turned off). */
   get phoneNoSides() { return localStorage.getItem('phoneNoSides') !== '0'; },
   set phoneNoSides(v: boolean) { localStorage.setItem('phoneNoSides', v ? '1' : '0'); listeners.forEach(f => f()); },

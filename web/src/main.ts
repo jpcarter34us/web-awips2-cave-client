@@ -2,7 +2,7 @@ import { cachedJson, clearMemo, json, net, q, type Warn } from './api.ts';
 import { Display, LAYOUTS, SCALES, localScale, type Scale } from './display.ts';
 import { type WindStyle, WIND_STYLES, setWindDefault, windDefault, GridBarbs, GridContour, GridImage, HomeCwa, LOAD_MODES, MAP_STYLES, MapRes, Metar, RadarRes, PrecipType, RangeRings, Resource, SAT_RGB, SatRGB, Satellite, WARN_FILLS, Warnings, setWarnFillDefault, warnFillDefault, zlabel, type GridSpec, type LoadMode } from './resources.ts';
 import { COLORS, PHEN, RADAR, cmapNames, cmapSet, loadColormaps, setCmapSet, swapCmap, type CmapSet } from './style.ts';
-import { closeMenus, closeWin, closeWindows, device, field, h, menu, prefs, range, select, win, type DblTap, type Item } from './ui.ts';
+import { closeMenus, closeWin, closeWindows, device, field, h, menu, prefs, range, select, win, type DblTap, type Item, type MobileMode } from './ui.ts';
 import { activityTick, activityWindow } from './activity.ts';
 import { SND_MODELS, openSounding, soundingFollow } from './sounding.ts';
 import { openWarnGen } from './warngen.ts';
@@ -49,12 +49,13 @@ function generalPrefs() {
   const z = h('input', { type: 'checkbox', checked: prefs.plotZoom, onchange: () => { prefs.plotZoom = z.checked; } });
   const bx = h('input', { type: 'checkbox', checked: prefs.dragBox, onchange: () => { prefs.dragBox = bx.checked; } });
   const tg = h('input', { type: 'checkbox', checked: prefs.touch, onchange: () => { prefs.touch = tg.checked; } });
-  const ps = h('input', { type: 'checkbox', checked: prefs.phoneNoSides, onchange: () => { prefs.phoneNoSides = ps.checked; if (device.kind === 'phone') work.classList.toggle('nosides', ps.checked); } });
-  const touchBox = h('div', { style: 'display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--line);padding-top:8px' }, h('b', {}, 'Touch screens'),
+  const ps = h('input', { type: 'checkbox', checked: prefs.phoneNoSides, onchange: () => { prefs.phoneNoSides = ps.checked; work.classList.toggle('nosides', mobileSides()); } });
+  const touchBox = h('div', { style: 'display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--line);padding-top:8px' }, h('b', {}, 'Mobile and touch'),
     h('span', { class: 'hint' }, `This device: ${device.label}${device.touch ? ' (touch)' : ''}. Gestures are on by default on phones and tablets.`),
+    field('Mobile layout', select([['auto', 'Automatic (phones and small windows)'], ['on', 'On'], ['off', 'Off']], prefs.mobile, v => setMobile(v as MobileMode))),
     h('label', { class: 'field', title: 'Pinch to zoom, two-finger drag, long press for the map or product menu, two-finger tap to zoom out. Also pinch in the Skew-T and cross sections.' }, tg, 'Touch gestures (pinch zoom, long press menus)'),
     field('Double tap on the map', select([['sample', 'Pin a sample readout'], ['zoom', 'Zoom in'], ['off', 'Nothing']], prefs.dblTap, v => { prefs.dblTap = v as DblTap; })),
-    h('label', { class: 'field', title: 'Phones start with the side panes hidden; CAVE > Side panes shows them' }, ps, 'Hide side panes on phones'));
+    h('label', { class: 'field', title: 'Phones start with the side panes hidden; CAVE > Side panes shows them' }, ps, 'Hide side panes in mobile layout (phones, or when On)'));
   const ct = h('input', { type: 'checkbox', checked: prefs.irCloudTop, onchange: () => { prefs.irCloudTop = ct.checked; for (const d of panes()) d.redraw(); } });
   const disp = h('div', { style: 'display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--line);padding-top:8px' }, h('b', {}, 'Display'),
     h('label', { class: 'field', title: 'Mouse wheel zooms about the cursor and dragging pans. The Box zoom button (or shift-drag) draws a box to zoom to. Double-click resets.' }, z, 'Zoom in Skew-T and cross sections (wheel to zoom, drag to pan)'),
@@ -225,7 +226,7 @@ function menus(): [string, () => Item[]][] {
     ['File', () => [{ label: 'New Map (clear)', run: () => { main.clear(); main.setPanels(1); } }, { label: 'Clear All Panes', run: clearAll }, { label: 'Reload All Products', run: () => void reloadAll() }, null,
       { label: 'Procedures...', run: procedures }, { label: 'Restore Last Session', off: !localStorage.getItem('session'), run: () => void restoreSession() }, { label: 'Restore Last Session at Startup', on: () => localStorage.getItem('restoreAtStart') === '1', run: () => localStorage.setItem('restoreAtStart', localStorage.getItem('restoreAtStart') === '1' ? '0' : '1') }, null,
       { label: 'Cache...', run: () => void cacheDialog() }, { label: 'Reset CAVE...', run: resetAll }, null, { label: 'Export Image (PNG)', run: exportPng }]],
-    ['View', () => [{ label: 'Zoom In', run: () => main.zoom(.7), key: '+' }, { label: 'Zoom Out', run: () => main.zoom(1.4), key: '-' }, { label: 'Reset View', run: () => main.setScale(main.scale), key: 'R' }, null, { label: 'Panel Layout', sub: () => layoutItems(main) }, null, { label: 'Scales', sub: [...SCALES.map(scale), null, { label: home ? (home.point ? homeName() : `Home office (${home.id})`) : 'Set home office...', run: goHome, key: 'H' }, { label: `Local radar (${radar.toUpperCase()})`, run: () => goRadar(radar) }] }]],
+    ['View', () => [{ label: 'Zoom In', run: () => main.zoom(.7), key: '+' }, { label: 'Zoom Out', run: () => main.zoom(1.4), key: '-' }, { label: 'Reset View', run: () => main.setScale(main.scale), key: 'R' }, null, { label: 'Panel Layout', sub: () => layoutItems(main) }, null, { label: 'Scales', sub: [...SCALES.map(scale), null, { label: home ? (home.point ? homeName() : `Home office (${home.id})`) : 'Set home office...', run: goHome, key: 'H' }, { label: `Local radar (${radar.toUpperCase()})`, run: () => goRadar(radar) }] }, null, { label: 'Mobile Layout', sub: () => ([['auto', 'Automatic'], ['on', 'On'], ['off', 'Off']] as [MobileMode, string][]).map(([v, l]) => ({ label: l, on: () => prefs.mobile === v, run: () => setMobile(v) })) }]],
     ['Options', () => [{ label: 'Sampling', on: () => main.sampling, run: () => { main.sampling = !main.sampling; main.redraw(); ui(); }, key: 'S' }, { label: 'Image Properties...', run: imageProps, key: 'Ctrl+I' }, { label: 'IR Cloud-Top Height in Sample', on: () => prefs.irCloudTop, run: () => { prefs.irCloudTop = !prefs.irCloudTop; for (const d of panes()) d.redraw(); toast(`Model cloud-top height in IR samples ${prefs.irCloudTop ? 'on' : 'off'}`); } }, { label: 'Zoom in Skew-T / Cross Section', on: () => prefs.plotZoom, run: () => { prefs.plotZoom = !prefs.plotZoom; toast(`Skew-T and cross section zoom ${prefs.plotZoom ? 'on' : 'off'}`); } }, { label: 'Wind Display (new products)', sub: () => WIND_STYLES.map(([v, l]) => ({ label: l, on: () => windDefault === v, run: () => { setWindDefault(v); toast(`New wind products load as ${l.toLowerCase()}; change one with its legend menu`); } })) }, { label: 'Warning Fill (new products)', sub: () => WARN_FILLS.map(([v, l]) => ({ label: l, on: () => warnFillDefault === v, run: () => { setWarnFillDefault(v); for (const d of [main, ...sides]) { for (const r of d.res) if (r instanceof Warnings) r.fill = v; d.redraw(); } } })) }, { label: 'Color Tables', sub: () => ([['modern', 'Modern (default)'], ['classic', 'Classic AWIPS']] as [CmapSet, string][]).map(([v, l]) => ({ label: l, on: () => cmapSet === v, run: () => useCmapSet(v) })) }, { label: 'Loop Properties...', run: loopProps, key: 'Ctrl+L' }, null, { label: 'Time Match Basis', sub: () => basisMenu(main) }, { label: 'Lazy Time Matching', on: () => main.lazy, run: () => { main.lazy = !main.lazy; main.redraw(); ui(); } }, { label: 'Load Mode', sub: LOAD_MODES.map(m => ({ label: m, on: () => main.mode === m, run: () => { void main.setMode(m); ui(); } })) }, { label: 'Refresh data now', run: () => void main.refreshAll(), key: 'F' }]],
     ['Tools', () => [{ label: 'WarnGen (practice)', run: () => openWarnGen(main, home?.id) }, { label: 'Cross Section', on: () => !!xs, run: () => crossSection(), key: 'X' }, { label: 'NSHARP Soundings', run: () => nsharp() }, { label: 'Volume Browser', run: volumeBrowser }, { label: 'Warnings List...', run: () => void warnList() }, { label: 'Range Rings at center', run: () => { const [a, b] = main.llAt(main.el.clientWidth / 2, main.el.clientHeight / 2); void main.add(new RangeRings(a, b)); } }]],
     ['Models', () => [{ label: 'Volume Browser...', run: volumeBrowser }, null, ...MODELS.filter(m => models.includes(m[0])).map(([id, l]) => ({ label: l, sub: () => modelMenu(id) }))]],
@@ -258,7 +259,12 @@ tool.append(...more(h('button', { title: 'Home office (H)', onclick: () => goHom
   stepBtn('▶', 'Next frame (Right)', () => stop(() => main.setFrame(main.idx + 1))), ...more(stepBtn('⏭', 'Last frame', () => stop(() => main.setFrame(main.frames.length - 1)))), fl, samp, moreBtn,
   ...more(h('span', { class: 'sep' }), ...pbtn, h('span', { class: 'sep' }), h('button', { onclick: () => imageProps() }, 'Image'), h('span', { class: 'sep' }), h('button', { onclick: () => openWarnGen(main, home?.id) }, 'WarnGen'), h('button', { onclick: () => nsharp() }, 'NSHARP'), h('button', { onclick: () => volumeBrowser() }, 'Browser'), xbtn));
 let compact = false;
-function setCompact() { const c = device.kind === 'phone' || innerWidth < 600 || innerHeight < 500; if (c === compact) return; compact = c; document.documentElement.classList.toggle('compact', c); if (!c) tool.classList.remove('expanded'); ui(); }
+/** Mobile layout now: the preference, or in Automatic, a phone or a small window. */
+const mobileNow = () => prefs.mobile === 'on' || (prefs.mobile === 'auto' && (device.kind === 'phone' || innerWidth < 600 || innerHeight < 500));
+/** Side panes start hidden in mobile layout on a phone (or whenever mobile layout is forced on). */
+const mobileSides = () => prefs.phoneNoSides && prefs.mobile !== 'off' && (device.kind === 'phone' || prefs.mobile === 'on');
+function setMobile(v: MobileMode) { prefs.mobile = v; setCompact(); work.classList.toggle('nosides', mobileSides()); for (const d of panes()) d.redraw(); }
+function setCompact() { const c = mobileNow(); if (c === compact) return; compact = c; document.documentElement.classList.toggle('compact', c); if (!c) tool.classList.remove('expanded'); ui(); }
 addEventListener('resize', setCompact);
 function stop(f: () => void) { main.looping = false; f(); ui(); }
 let uiQ = false; function ui() { if (!uiQ) { uiQ = true; requestAnimationFrame(() => { uiQ = false; drawUi(); }); } }
@@ -497,7 +503,7 @@ addEventListener('keydown', e => {
 });
 // ------------------------------------------------------------ start
 async function start() {
-  if (device.kind === 'phone' && prefs.phoneNoSides) work.classList.add('nosides');
+  if (mobileSides()) work.classList.add('nosides');
   if (device.touch) document.documentElement.classList.add('touch');
   setCompact();
   // iOS Safari would zoom the whole page on a pinch outside the map; the app has its own zoom.
