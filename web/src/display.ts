@@ -2,6 +2,8 @@ import { GL, type View } from './gl.ts';
 import { lcc, polar, azimuthal, mercator, type Proj, type XY } from './proj.ts';
 import { Resource, RadarRes, zlabel, type Entry, type LoadMode, type Scene } from './resources.ts';
 import { COLORS, cmapBytes } from './style.ts';
+import { Pinch, Taps } from './gesture.ts';
+import { prefs } from './ui.ts';
 
 export interface Scale { name: string; proj: () => Proj; lon: number; lat: number; km: number }
 export const SCALES: Scale[] = [
@@ -168,9 +170,9 @@ export class Display {
   }
   private drawCursor(c: CanvasRenderingContext2D, r: { x: number; y: number; w: number; h: number }, pi: number, list: { q: Resource; p: any; e?: Entry }[], s: Scene) {
     const rs = this.rects(), m = this.mouse!, mp = this.panelAt(...m), ox = m[0] - rs[mp].x + r.x, oy = m[1] - rs[mp].y + r.y;
-    if (pi !== mp) { c.strokeStyle = '#fff'; c.lineWidth = 1; c.beginPath(); c.moveTo(ox - 7, oy); c.lineTo(ox + 7, oy); c.moveTo(ox, oy - 7); c.lineTo(ox, oy + 7); c.stroke(); }
-    if (!this.sampling && !list.some(o => o.q.hoverSample)) return; const [lon, lat] = s.toLL(ox, oy); if (!Number.isFinite(lon)) return;
-    const lines = list.filter(o => o.q.kind !== 'map' && (this.sampling || o.q.hoverSample)).map(o => ({ t: o.q.sample(o.p, lon, lat), col: o.q.kind === 'graphic' ? o.q.color : '#fff' })).filter(x => x.t);
+    if (pi !== mp || this.pin) { c.strokeStyle = '#fff'; c.lineWidth = 1; c.beginPath(); c.moveTo(ox - 7, oy); c.lineTo(ox + 7, oy); c.moveTo(ox, oy - 7); c.lineTo(ox, oy + 7); c.stroke(); }
+    if (!this.sampling && !this.pin && !list.some(o => o.q.hoverSample)) return; const [lon, lat] = s.toLL(ox, oy); if (!Number.isFinite(lon)) return;
+    const lines = list.filter(o => o.q.kind !== 'map' && (this.sampling || !!this.pin || o.q.hoverSample)).map(o => ({ t: o.q.sample(o.p, lon, lat), col: o.q.kind === 'graphic' ? o.q.color : '#fff' })).filter(x => x.t);
     c.font = '12px "JetBrains Mono", Menlo, monospace'; c.textAlign = 'left'; c.textBaseline = 'top';
     const w = Math.max(0, ...lines.map(l => c.measureText(l.t).width)), x = ox + 16 + w > r.x + r.w ? Math.max(r.x + 4, ox - w - 14) : ox + 14;
     lines.forEach((l, i) => { const y = oy + 8 + i * 16; c.fillStyle = 'rgba(0,0,0,.75)'; c.fillRect(x - 3, y - 2, c.measureText(l.t).width + 6, 16); c.fillStyle = l.col; c.fillText(l.t, x, y); });
@@ -192,7 +194,7 @@ export class Display {
       const d = document.createElement('div'); d.className = 'legend'; d.style.right = `${this.el.clientWidth - r.x - r.w + 8}px`; d.style.bottom = `${this.el.clientHeight - r.y - r.h + 6}px`; d.style.maxWidth = `${r.w - 20}px`;
       for (const row of rows.filter(x => x.pi === pi)) {
         const b = document.createElement('div'); b.className = 'lrow' + (row.off ? ' off' : ''); b.textContent = row.t; b.title = row.t; if (!row.off) b.style.color = row.col;
-        const R = row.r; if (R) { b.onclick = () => { R.visible = !R.visible; this.redraw(); }; b.oncontextmenu = e => { e.preventDefault(); e.stopPropagation(); this.onLegendMenu(R, e.clientX, e.clientY); }; b.onpointerdown = e => e.stopPropagation(); }
+        const R = row.r; if (R) { b.onclick = () => { R.visible = !R.visible; this.redraw(); }; b.oncontextmenu = e => { e.preventDefault(); e.stopPropagation(); this.onLegendMenu(R, e.clientX, e.clientY); }; b.onpointerdown = e => { e.stopPropagation(); this.legendHold(b, R, e); }; }
         d.append(b);
       }
       return d;
@@ -215,29 +217,77 @@ export class Display {
     c.style.left = r.x + 8 + 'px'; c.style.top = r.y + 6 + 'px'; return c;
   }
   // ------------------------------------------------------------ input
+  /** Touch: holding a legend opens its product menu (iOS has no long-press context menu); the tap that follows is not a show/hide. */
+  private legendHold(b: HTMLElement, r: Resource, e: PointerEvent) {
+    if (e.pointerType !== 'touch' || !prefs.touch) return; const x = e.clientX, y = e.clientY; let fired = false;
+    const t = window.setTimeout(() => { fired = true; this.onLegendMenu(r, x, y); }, 550), done = () => { clearTimeout(t); b.removeEventListener('pointerup', done); b.removeEventListener('pointercancel', done); b.removeEventListener('pointermove', mv); };
+    const mv = (m: PointerEvent) => { if (Math.hypot(m.clientX - x, m.clientY - y) > 10) done(); };
+    b.addEventListener('pointerup', done); b.addEventListener('pointercancel', done); b.addEventListener('pointermove', mv);
+    const click = b.onclick; b.onclick = ev => { b.onclick = click; if (!fired) click?.call(b, ev); };
+  }
+  /** Pinned sample point (screen px) from a double tap on a touch screen; the readout stays there until a second double tap. */
+  pin: XY | null = null;
   private wire() {
-    let drag: { x: number; y: number; moved: boolean } | null = null, hold = 0, rdown: XY | null = null;
+    let drag: { x: number; y: number; moved: boolean } | null = null, hold = 0, rdown: XY | null = null, two: { t: number } | null = null;
     const pos = (e: MouseEvent): XY => { const b = this.ov.getBoundingClientRect(); return [(e.clientX - b.left), e.clientY - b.top]; };
+    const pan = (p: XY) => { if (!drag) return; if (!drag.moved && Math.hypot(p[0] - drag.x, p[1] - drag.y) < 4) return; drag.moved = true; this.cx -= (p[0] - drag.x) * this.mpp; this.cy += (p[1] - drag.y) * this.mpp; drag.x = p[0]; drag.y = p[1]; };
+    // Touch: one finger pans, two pinch-zoom and pan, a tap clicks, a double tap pins a sample (or zooms),
+    // a long press opens the map menu, a quick two-finger tap zooms out.
+    const touch = (e: PointerEvent) => e.pointerType === 'touch' && prefs.touch, pinch = new Pinch();
+    const taps = new Taps({
+      double: () => prefs.dblTap !== 'off',
+      onTap: p => { if (this.pin) { this.pin = this.mouse = p; this.onHover(this.llAt(...p)); this.redraw(); return; } const ll = this.llAt(...p); if (this.onPoint && Number.isFinite(ll[0])) this.onPoint(ll[0], ll[1], p); },
+      onDouble: p => {
+        if (prefs.dblTap === 'zoom') { this.zoom(.5, p); return; }
+        this.pin = this.pin ? null : p; this.mouse = this.pin; this.onHover(this.pin && this.llAt(...this.pin)); this.redraw(); this.onChange();
+      },
+      onLong: p => { drag = null; const b = this.ov.getBoundingClientRect(); if (navigator.vibrate) navigator.vibrate(15); this.onMapMenu(b.left + p[0], b.top + p[1], this.panelAt(...p), this.llAt(...p)); },
+    });
     this.ov.addEventListener('contextmenu', e => e.preventDefault());
     this.ov.addEventListener('pointerdown', e => {
       if (!this.interactive) return; const p = pos(e); this.ov.setPointerCapture(e.pointerId); (document.activeElement as HTMLElement)?.blur?.();
+      if (touch(e)) {
+        pinch.down(e.pointerId, p);
+        if (pinch.n >= 2) { taps.cancel(); if (this.active) { this.active.up(); this.active = null; } drag = null; two = { t: e.timeStamp }; return; }
+        if ((this.active = this.tools.find(t => t.down(e, this.llAt(...p), p)) ?? null)) { this.redraw(); return; }
+        taps.down(p, e.timeStamp); drag = { x: p[0], y: p[1], moved: false }; return;
+      }
       if (e.button === 2) { rdown = p; hold = window.setTimeout(() => { hold = 0; rdown = null; this.onMapMenu(e.clientX, e.clientY, this.panelAt(...p), this.llAt(...p)); }, 320); return; }
       if (e.button === 0 && (this.active = this.tools.find(t => t.down(e, this.llAt(...p), p)) ?? null)) { this.redraw(); return; }
       drag = { x: p[0], y: p[1], moved: false };
     });
     this.ov.addEventListener('pointermove', e => {
-      if (!this.interactive) return; const p = pos(e); this.mouse = p; const ll = this.llAt(...p); this.onHover(ll);
+      if (!this.interactive) return; const p = pos(e);
+      if (touch(e)) {
+        if (pinch.n >= 2) { const g = pinch.move(e.pointerId, p); if (g) { this.zoom(1 / g.f, g.mid); this.cx -= g.dx * this.mpp; this.cy += g.dy * this.mpp; this.redraw(); } return; }
+        pinch.move(e.pointerId, p); taps.move(p);
+        if (this.active) this.active.move(e, this.llAt(...p), p); else pan(p);
+        this.redraw(); return;
+      }
+      this.mouse = p; const ll = this.llAt(...p); this.onHover(ll);
       if (this.active) this.active.move(e, ll, p);
-      else if (drag) { if (!drag.moved && Math.hypot(p[0] - drag.x, p[1] - drag.y) < 4) return; drag.moved = true; this.cx -= (p[0] - drag.x) * this.mpp; this.cy += (p[1] - drag.y) * this.mpp; drag.x = p[0]; drag.y = p[1]; }
+      else pan(p);
       if (drag || this.active || this.sampling || this.panels > 1 || this.tools.length || this.res.some(r => r.hoverSample && r.visible)) this.redraw();
     });
-    this.ov.addEventListener('pointerup', e => {
+    const end = (e: PointerEvent, cancel: boolean) => {
+      if (pinch.pts.has(e.pointerId)) {
+        const wasTwo = pinch.n >= 2; pinch.up(e.pointerId);
+        if (wasTwo) {
+          // Both fingers down and up quickly without moving: zoom out about them.
+          if (!cancel && two && e.timeStamp - two.t < 300 && pinch.travel < 12) { const o = [...pinch.pts.values()][0] ?? pos(e), q = pos(e); this.zoom(2, [(o[0] + q[0]) / 2, (o[1] + q[1]) / 2]); }
+          two = null; drag = null; return;
+        }
+        if (this.active) { this.active.up(); this.active = null; this.redraw(); } else if (cancel) taps.cancel(); else taps.up(pos(e), e.timeStamp);
+        drag = null; return;
+      }
       if (hold) { clearTimeout(hold); hold = 0; if (rdown && e.button === 2) { const o = ['products', 'simple', 'maps'] as const; this.legendMode = o[(o.indexOf(this.legendMode) + 1) % 3]; this.redraw(); this.onChange(); } rdown = null; }
       if (this.active) { this.active.up(); this.active = null; this.redraw(); }
-      else if (drag && !drag.moved && e.button === 0 && this.onPoint) { const p = pos(e), ll = this.llAt(...p); if (Number.isFinite(ll[0])) this.onPoint(ll[0], ll[1], p); }
+      else if (!cancel && drag && !drag.moved && e.button === 0 && this.onPoint) { const p = pos(e), ll = this.llAt(...p); if (Number.isFinite(ll[0])) this.onPoint(ll[0], ll[1], p); }
       drag = null;
-    });
-    this.ov.addEventListener('pointerleave', () => { this.mouse = null; this.redraw(); this.onHover(null); });
+    };
+    this.ov.addEventListener('pointerup', e => end(e, false));
+    this.ov.addEventListener('pointercancel', e => end(e, true));
+    this.ov.addEventListener('pointerleave', e => { if (e.pointerType === 'touch' && prefs.touch) return; this.mouse = null; this.redraw(); this.onHover(null); });
     this.ov.addEventListener('wheel', e => {
       if (!this.interactive) return; e.preventDefault(); const p = pos(e); this.zoom(Math.pow(1.0018, Math.max(-200, Math.min(200, e.deltaY))), p);
     }, { passive: false });
@@ -247,7 +297,6 @@ export class Display {
     const r = this.rects()[at ? this.panelAt(...at) : 0], p = at ?? [r.x + r.w / 2, r.y + r.h / 2], b = this.px2m(p[0], p[1], r); this.mpp = Math.max(8, Math.min(60000, this.mpp * f));
     const a = this.px2m(p[0], p[1], r); this.cx += b[0] - a[0]; this.cy += b[1] - a[1]; this.redraw();
   }
-  /** Progress of the current loop, for the status bar. */
   /** Per-frame load state of one product, for the load activity window. */
   frameStatus(r: Resource) {
     const keep = this.idx, seen = new Set<string>(), out = { total: 0, loaded: 0, failed: 0, waiting: 0, errors: [] as string[] };
@@ -258,5 +307,6 @@ export class Display {
     }
     this.idx = keep; return out;
   }
+  /** Progress of the current loop, for the status bar. */
   progress(): [number, number] { const b = this.base; return b ? [this.frames.filter(f => b.loaded(f)).length, this.frames.length] : [0, 0]; }
 }

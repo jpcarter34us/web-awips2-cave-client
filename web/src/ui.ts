@@ -1,3 +1,4 @@
+import { classify, type Device } from './gesture.ts';
 export type Item = null | { label: string; sub?: Item[] | (() => Item[]); run?: () => void; key?: string; on?: () => boolean; off?: boolean };
 export function h<K extends keyof HTMLElementTagNameMap>(tag: K, props: Record<string, any> = {}, ...kids: (Node | string | null)[]): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag);
@@ -46,11 +47,24 @@ export function select(opts: string[] | [string, string][], val: string, on: (v:
   const s = h('select', { onchange: () => on(s.value) }, ...opts.map(o => { const [v, t] = Array.isArray(o) ? o : [o, o]; return h('option', { value: v, selected: v === val }, t); })); return s;
 }
 export function range(min: number, max: number, step: number, val: number, on: (v: number) => void) { const r = h('input', { type: 'range', min: String(min), max: String(max), step: String(step), oninput: () => on(+r.value) }); r.value = String(val); return r; }
+/** The device this page is running on (phone, tablet or desktop; touch or not). */
+export const device: Device = typeof navigator === 'undefined' ? classify('', 0, false, 1920, 1080)
+  : classify(navigator.userAgent, navigator.maxTouchPoints ?? 0, matchMedia('(pointer: coarse)').matches, screen.width, screen.height);
+export type DblTap = 'sample' | 'zoom' | 'off';
 /** User preferences kept in the browser. */
 export const prefs = {
   /** Wheel and box zoom in the Skew-T and cross sections (on unless turned off). */
   get plotZoom() { return localStorage.getItem('plotZoom') !== '0'; },
   set plotZoom(v: boolean) { localStorage.setItem('plotZoom', v ? '1' : '0'); listeners.forEach(f => f()); },
+  /** Touch gestures (pinch zoom, long-press menu, double tap): on by default on touch devices. */
+  get touch() { const v = localStorage.getItem('touchGestures'); return v === null ? device.touch : v === '1'; },
+  set touch(v: boolean) { localStorage.setItem('touchGestures', v ? '1' : '0'); listeners.forEach(f => f()); },
+  /** What a double tap on the map does: pin a sample readout (default), zoom in, or nothing. */
+  get dblTap(): DblTap { const v = localStorage.getItem('dblTap'); return v === 'zoom' || v === 'off' ? v : 'sample'; },
+  set dblTap(v: DblTap) { localStorage.setItem('dblTap', v); listeners.forEach(f => f()); },
+  /** Start with the side panes hidden on phones (on unless turned off). */
+  get phoneNoSides() { return localStorage.getItem('phoneNoSides') !== '0'; },
+  set phoneNoSides(v: boolean) { localStorage.setItem('phoneNoSides', v ? '1' : '0'); listeners.forEach(f => f()); },
   /** What dragging a Skew-T or cross section does: pan (default) or draw a zoom box (marquee). */
   get dragBox() { return localStorage.getItem('zoomDrag') === 'box'; },
   set dragBox(v: boolean) { localStorage.setItem('zoomDrag', v ? 'box' : 'pan'); listeners.forEach(f => f()); },

@@ -43,3 +43,18 @@ button,select,input,textarea{font:inherit;color:inherit}:focus-visible{outline:2
 .actname{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.actpane,.dim{color:var(--dim)}
 .actst{font-size:11px;font-weight:600}.actst.q{color:#c9b45a}.actst.a{color:#4fa3ff}.actst.d{color:#6fcf6f}.actst.e{color:#ff8c3a}
 .acterr{grid-column:3/-1;color:#ff8c3a;font-size:11px;overflow-wrap:anywhere}
+/* Touch screens: no text selection or iOS callouts on long press; bigger tap targets */
+.touch .display,.touch .xs canvas,.touch .skewt,.touch .legends{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
+.skewt,.xs canvas{touch-action:none}
+.touch .menu .mi{min-height:34px}.touch .toolbar button,.touch .menubar .mb{min-height:32px}
+/* Compact layout (phones, narrow windows): one scrolling row of menus, one row of loop controls; ⋯ shows the rest */
+.morebtn{display:none}
+.compact .menubar{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch}.compact .menubar::-webkit-scrollbar{display:none}
+.compact .mb{flex:none;padding:5px 9px}
+.compact .toolbar{gap:3px;padding:3px 4px}
+.compact .toolbar:not(.expanded) .more{display:none}
+.compact .toolbar .morebtn{display:inline-block;margin-left:auto;font-weight:700}
+.compact .toolbar .frame{min-width:0;flex:1;font-size:11px}
+.compact .status{gap:8px;padding:2px 6px}.compact .status .grow{display:none}
+.compact .status .host{display:none}.compact .toolbar button[title^="Loop"]{font-size:16px;line-height:1}
+.compact .toolbar.expanded .frame{flex:none;padding:0 4px}

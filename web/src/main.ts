@@ -2,7 +2,7 @@ import { cachedJson, clearMemo, json, net, q, type Warn } from './api.ts';
 import { Display, LAYOUTS, SCALES, localScale, type Scale } from './display.ts';
 import { type WindStyle, WIND_STYLES, setWindDefault, windDefault, GridBarbs, GridContour, GridImage, HomeCwa, LOAD_MODES, MAP_STYLES, MapRes, Metar, RadarRes, PrecipType, RangeRings, Resource, SAT_RGB, SatRGB, Satellite, WARN_FILLS, Warnings, setWarnFillDefault, warnFillDefault, zlabel, type GridSpec, type LoadMode } from './resources.ts';
 import { COLORS, PHEN, RADAR, cmapNames, cmapSet, loadColormaps, setCmapSet, swapCmap, type CmapSet } from './style.ts';
-import { closeMenus, closeWin, closeWindows, field, h, menu, prefs, range, select, win, type Item } from './ui.ts';
+import { closeMenus, closeWin, closeWindows, device, field, h, menu, prefs, range, select, win, type DblTap, type Item } from './ui.ts';
 import { activityTick, activityWindow } from './activity.ts';
 import { SND_MODELS, openSounding, soundingFollow } from './sounding.ts';
 import { openWarnGen } from './warngen.ts';
@@ -48,11 +48,19 @@ function outlineHome() { for (const d of [main, ...sides]) { for (const r of d.r
 function generalPrefs() {
   const z = h('input', { type: 'checkbox', checked: prefs.plotZoom, onchange: () => { prefs.plotZoom = z.checked; } });
   const bx = h('input', { type: 'checkbox', checked: prefs.dragBox, onchange: () => { prefs.dragBox = bx.checked; } });
+  const tg = h('input', { type: 'checkbox', checked: prefs.touch, onchange: () => { prefs.touch = tg.checked; } });
+  const ps = h('input', { type: 'checkbox', checked: prefs.phoneNoSides, onchange: () => { prefs.phoneNoSides = ps.checked; if (device.kind === 'phone') work.classList.toggle('nosides', ps.checked); } });
+  const touchBox = h('div', { style: 'display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--line);padding-top:8px' }, h('b', {}, 'Touch screens'),
+    h('span', { class: 'hint' }, `This device: ${device.label}${device.touch ? ' (touch)' : ''}. Gestures are on by default on phones and tablets.`),
+    h('label', { class: 'field', title: 'Pinch to zoom, two-finger drag, long press for the map or product menu, two-finger tap to zoom out. Also pinch in the Skew-T and cross sections.' }, tg, 'Touch gestures (pinch zoom, long press menus)'),
+    field('Double tap on the map', select([['sample', 'Pin a sample readout'], ['zoom', 'Zoom in'], ['off', 'Nothing']], prefs.dblTap, v => { prefs.dblTap = v as DblTap; })),
+    h('label', { class: 'field', title: 'Phones start with the side panes hidden; CAVE > Side panes shows them' }, ps, 'Hide side panes on phones'));
   const ct = h('input', { type: 'checkbox', checked: prefs.irCloudTop, onchange: () => { prefs.irCloudTop = ct.checked; for (const d of panes()) d.redraw(); } });
-  return h('div', { style: 'display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--line);padding-top:8px' }, h('b', {}, 'Display'),
+  const disp = h('div', { style: 'display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--line);padding-top:8px' }, h('b', {}, 'Display'),
     h('label', { class: 'field', title: 'Mouse wheel zooms about the cursor and dragging pans. The Box zoom button (or shift-drag) draws a box to zoom to. Double-click resets.' }, z, 'Zoom in Skew-T and cross sections (wheel to zoom, drag to pan)'),
     h('label', { class: 'field', title: 'The same setting as the Box zoom button in the Skew-T and cross section bars' }, bx, 'Dragging draws a zoom box instead of panning'),
     h('label', { class: 'field', title: 'Sampling clean IR channels (10.3, 11.2, 12.3 um) also estimates cloud-top height: where the RAP (GFS outside it) temperature profile matches the brightness temperature' }, ct, 'Cloud-top height in IR satellite sample (from a model)'));
+  return h('div', { style: 'display:flex;flex-direction:column;gap:10px' }, disp, touchBox);
 }
 async function preferences() {
   const { win: w } = win('prefs', 'Preferences', 480, 620); w.body.replaceChildren('Loading offices...', generalPrefs());
@@ -213,7 +221,7 @@ function stationMenu(): Item[] { const by = new Map<string, Site[]>(); for (cons
 function menus(): [string, () => Item[]][] {
   const scale = (s: Scale): Item => ({ label: s.name, on: () => main.scale.name === s.name, run: () => main.setScale(s) });
   return [
-    ['CAVE', () => [{ label: 'Perspective', sub: [{ label: 'D2D', on: () => true }, { label: 'GFE (not implemented)', off: true }, { label: 'NCP (not implemented)', off: true }] }, { label: 'Preferences...', run: () => void preferences() }, { label: 'Product Browser...', run: volumeBrowser }, { label: 'Side panes', on: () => !work.classList.contains('nosides'), run: () => { work.classList.toggle('nosides'); } }, null, { label: 'Keyboard and mouse...', run: help }, { label: 'About...', run: about }]],
+    ['CAVE', () => [{ label: 'Perspective', sub: [{ label: 'D2D', on: () => true }, { label: 'GFE (not implemented)', off: true }, { label: 'NCP (not implemented)', off: true }] }, { label: 'Preferences...', run: () => void preferences() }, { label: 'Product Browser...', run: volumeBrowser }, { label: 'Side panes', on: () => !work.classList.contains('nosides'), run: () => { work.classList.toggle('nosides'); } }, null, { label: 'Keyboard, mouse and touch...', run: help }, { label: 'About...', run: about }]],
     ['File', () => [{ label: 'New Map (clear)', run: () => { main.clear(); main.setPanels(1); } }, { label: 'Clear All Panes', run: clearAll }, { label: 'Reload All Products', run: () => void reloadAll() }, null,
       { label: 'Procedures...', run: procedures }, { label: 'Restore Last Session', off: !localStorage.getItem('session'), run: () => void restoreSession() }, { label: 'Restore Last Session at Startup', on: () => localStorage.getItem('restoreAtStart') === '1', run: () => localStorage.setItem('restoreAtStart', localStorage.getItem('restoreAtStart') === '1' ? '0' : '1') }, null,
       { label: 'Cache...', run: () => void cacheDialog() }, { label: 'Reset CAVE...', run: resetAll }, null, { label: 'Export Image (PNG)', run: exportPng }]],
@@ -241,19 +249,27 @@ modeSel.title = 'Load mode for new products'; frameSel.title = 'Number of frames
 scaleSel.onchange = () => { const s = SCALES.find(x => x.name === scaleSel.value); if (s) main.setScale(s); else if (home && scaleSel.value === homeName()) goHome(); else goRadar(radar); };
 const lay = (n: number, cols: number) => { const g = h('span', { class: 'lay' }); g.style.gridTemplateColumns = `repeat(${cols},1fr)`; for (let i = 0; i < n; i++) g.append(h('i')); return g; };
 const pbtn = LAYOUTS.map(([n, cols, l]) => h('button', { title: `${l} layout`, 'aria-label': `${l} layout`, onclick: () => { main.setPanels(n); ui(); } }, lay(n, cols)));
-tool.append(h('button', { title: 'Home office (H)', onclick: () => goHome() }, '⌂ Home'), scaleSel, h('button', { onclick: () => main.clear() }, 'Clear'), h('span', { class: 'sep' }), modeSel, frameSel, h('span', { class: 'sep' }),
-  ...([['⏮', 'First frame', () => stop(() => main.setFrame(0))], ['◀', 'Previous frame (Left)', () => stop(() => main.setFrame(main.idx - 1))]] as const).map(([t, l, f]) => h('button', { title: l, 'aria-label': l, onclick: f }, t)), play,
-  ...([['▶', 'Next frame (Right)', () => stop(() => main.setFrame(main.idx + 1))], ['⏭', 'Last frame', () => stop(() => main.setFrame(main.frames.length - 1))]] as const).map(([t, l, f]) => h('button', { title: l, 'aria-label': l, onclick: f }, t)), fl, h('span', { class: 'sep' }), ...pbtn, h('span', { class: 'sep' }), samp, h('button', { onclick: () => imageProps() }, 'Image'), h('span', { class: 'sep' }), h('button', { onclick: () => openWarnGen(main, home?.id) }, 'WarnGen'), h('button', { onclick: () => nsharp() }, 'NSHARP'), h('button', { onclick: () => volumeBrowser() }, 'Browser'), xbtn);
+/** Compact layout (phones, and windows under 600 px wide or 500 px tall): frame stepping and Sample stay on one row; the rest folds under ⋯. */
+const more = <T extends HTMLElement>(...els: T[]) => { els.forEach(e => e.classList.add('more')); return els; };
+const moreBtn = h('button', { class: 'morebtn', title: 'More tools', 'aria-label': 'More tools', 'aria-expanded': 'false', onclick: () => { const on = tool.classList.toggle('expanded'); moreBtn.setAttribute('aria-expanded', String(on)); moreBtn.classList.toggle('on', on); } }, '⋯');
+const stepBtn = (t: string, l: string, f: () => void) => h('button', { title: l, 'aria-label': l, onclick: f }, t);
+tool.append(...more(h('button', { title: 'Home office (H)', onclick: () => goHome() }, '⌂ Home'), scaleSel, h('button', { onclick: () => main.clear() }, 'Clear'), h('span', { class: 'sep' }), modeSel, frameSel, h('span', { class: 'sep' }),
+  stepBtn('⏮', 'First frame', () => stop(() => main.setFrame(0)))), stepBtn('◀', 'Previous frame (Left)', () => stop(() => main.setFrame(main.idx - 1))), play,
+  stepBtn('▶', 'Next frame (Right)', () => stop(() => main.setFrame(main.idx + 1))), ...more(stepBtn('⏭', 'Last frame', () => stop(() => main.setFrame(main.frames.length - 1)))), fl, samp, moreBtn,
+  ...more(h('span', { class: 'sep' }), ...pbtn, h('span', { class: 'sep' }), h('button', { onclick: () => imageProps() }, 'Image'), h('span', { class: 'sep' }), h('button', { onclick: () => openWarnGen(main, home?.id) }, 'WarnGen'), h('button', { onclick: () => nsharp() }, 'NSHARP'), h('button', { onclick: () => volumeBrowser() }, 'Browser'), xbtn));
+let compact = false;
+function setCompact() { const c = device.kind === 'phone' || innerWidth < 600 || innerHeight < 500; if (c === compact) return; compact = c; document.documentElement.classList.toggle('compact', c); if (!c) tool.classList.remove('expanded'); ui(); }
+addEventListener('resize', setCompact);
 function stop(f: () => void) { main.looping = false; f(); ui(); }
 let uiQ = false; function ui() { if (!uiQ) { uiQ = true; requestAnimationFrame(() => { uiQ = false; drawUi(); }); } }
 function drawUi() {
-  play.textContent = main.looping ? '⏸ Stop' : '⟳ Loop'; play.classList.toggle('on', main.looping); samp.classList.toggle('on', main.sampling); pbtn.forEach((b, i) => b.classList.toggle('on', main.panels === LAYOUTS[i][0]));
-  const f = main.frames[main.idx]; fl.textContent = f ? `${main.idx + 1}/${main.frames.length}  ${zlabel(f.valid)}` : 'No products loaded';
+  play.textContent = compact ? (main.looping ? '⏸' : '⟳') : main.looping ? '⏸ Stop' : '⟳ Loop'; play.classList.toggle('on', main.looping); samp.classList.toggle('on', main.sampling); pbtn.forEach((b, i) => b.classList.toggle('on', main.panels === LAYOUTS[i][0]));
+  const f = main.frames[main.idx]; fl.textContent = f ? compact ? `${main.idx + 1}/${main.frames.length} ${new Date(f.valid).toISOString().slice(11, 16).replace(':', '')}Z` : `${main.idx + 1}/${main.frames.length}  ${zlabel(f.valid)}` : compact ? 'No data' : 'No products loaded';
   xbtn.classList.toggle('on', !!xs); xs?.follow(); soundingFollow(f?.valid); const names = [...SCALES.map(s => s.name), ...(home ? [homeName()] : []), `Radar (${radar.toUpperCase()})`]; if (![...SCALES.map(s => s.name), ''].includes(main.scale.name) && !names.includes(main.scale.name)) names.push(main.scale.name); if ([...scaleSel.options].map(o => o.value).join() !== names.join()) scaleSel.replaceChildren(...names.map(n => h('option', { value: n }, n))); scaleSel.value = main.scale.name; modeSel.value = main.mode; frameSel.value = String(main.nFrames);
   const [a, b] = main.progress(); sLoad.textContent = b && a < b ? `Loading ${a}/${b} frames` : net.busy ? `Loading (${net.busy})` : 'Load log'; sLoad.classList.toggle('idle', !(b && a < b) && !net.busy); activityTick();
 }
 setInterval(() => { const d = new Date(); sClock.textContent = `${d.toISOString().slice(11, 19)}Z ${zlabel(+d).slice(-9)}`; ui(); }, 1000);
-async function ping() { try { const s = await json<{ ok: boolean; host: string; error?: string }>('status'); sConn.replaceChildren(h('i', { class: `dot ${s.ok ? 'ok' : 'bad'}` }), s.ok ? s.host : `EDEX unreachable: ${s.host}`); sConn.title = s.error ?? ''; return s.ok; } catch { sConn.replaceChildren(h('i', { class: 'dot bad' }), 'Gateway not running'); return false; } }
+async function ping() { try { const s = await json<{ ok: boolean; host: string; error?: string }>('status'); sConn.replaceChildren(h('i', { class: `dot ${s.ok ? 'ok' : 'bad'}` }), h('span', { class: s.ok ? 'host' : '' }, s.ok ? s.host : `EDEX unreachable: ${s.host}`)); sConn.title = s.error ?? (s.ok ? `Connected to ${s.host}` : ''); return s.ok; } catch { sConn.replaceChildren(h('i', { class: 'dot bad' }), 'Gateway not running'); return false; } }
 // ------------------------------------------------------------ panes
 function wire(d: Display) {
   d.onChange = () => { if (d === main) ui(); }; d.onStatus = t => { if (d === main) toast(t); }; d.onHover = ll => { if (d === main) sLL.textContent = ll && Number.isFinite(ll[0]) ? `${Math.abs(ll[1]).toFixed(3)}${ll[1] < 0 ? 'S' : 'N'} ${Math.abs(ll[0]).toFixed(3)}${ll[0] < 0 ? 'W' : 'E'}` : ''; };
@@ -436,7 +452,7 @@ function exportPng() {
   c.toBlob(x => { if (!x) return; const u = URL.createObjectURL(x); h('a', { href: u, download: `webcave_${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '')}Z.png` }).click(); setTimeout(() => URL.revokeObjectURL(u), 2000); });
 }
 function help() {
-  const { win: w } = win('help', 'Keyboard and mouse', 480, 420); w.body.replaceChildren(h('pre', { class: 'ptext' }, `MOUSE
+  const { win: w } = win('help', 'Keyboard, mouse and touch', 480, 520); w.body.replaceChildren(h('pre', { class: 'ptext' }, `MOUSE
 Left drag          Pan
 Wheel              Zoom at the cursor
 Right click        Cycle legends: products, time, maps
@@ -459,7 +475,16 @@ F                  Refresh data
 1 / 2 / 4 / 6 / 9  Panel layout (View menu also has 4x4 and 6x6)
 + / -              Zoom
 Delete             Clear products
-Ctrl+L / Ctrl+I    Loop / image properties`));
+Ctrl+L / Ctrl+I    Loop / image properties
+
+TOUCH (phones and tablets; Preferences > Touch screens)
+One finger drag    Pan
+Pinch              Zoom (also in the Skew-T and cross sections)
+Tap                Click (storm, site, product)
+Double tap         Pin a sample readout there (again to unpin);
+                   in the Skew-T and cross sections, reset zoom
+Long press         Map menu; on a legend, its product menu
+Two-finger tap     Zoom out`));
 }
 function about() { const { win: w } = win('about', 'About Web CAVE', 440, 260); w.body.replaceChildren(h('p', {}, 'A browser D2D display for AWIPS data served by EDEX through a read-only gateway.'), h('p', {}, 'Not operational and not affiliated with NOAA, the National Weather Service or NSF Unidata. Do not use it for decisions about life or property. Check weather.gov for official warnings.'), h('p', { class: 'hint' }, 'Colormaps come from NSF Unidata AWIPS (MIT License).')); }
 // ------------------------------------------------------------ keys
@@ -472,6 +497,11 @@ addEventListener('keydown', e => {
 });
 // ------------------------------------------------------------ start
 async function start() {
+  if (device.kind === 'phone' && prefs.phoneNoSides) work.classList.add('nosides');
+  if (device.touch) document.documentElement.classList.add('touch');
+  setCompact();
+  // iOS Safari would zoom the whole page on a pinch outside the map; the app has its own zoom.
+  for (const ev of ['gesturestart', 'gesturechange']) document.addEventListener(ev, e => { if (prefs.touch) e.preventDefault(); }, { passive: false });
   await loadColormaps(); main = new Display('main'); wire(main); mainSlot.append(main.el);
   for (let i = 0; i < 4; i++) { const d = new Display(`side${i}`); d.interactive = false; d.legendMode = 'products'; wire(d); const s = h('div', { class: 'slot side', title: 'Click to swap into the main pane' }); s.append(d.el); s.onclick = () => { const cur = sides[i]; swap(cur); }; sideEl.append(s); sides.push(d); }
   if (home) { radar = home.radar; if (home.startup) main.setScale(homeScale()!); }

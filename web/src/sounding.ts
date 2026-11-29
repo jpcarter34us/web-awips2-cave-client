@@ -4,6 +4,7 @@ import { barb, zlabel } from './resources.ts';
 import { h, win, select, field, prefs, onPrefs } from './ui.ts';
 import { VIEW_DEFAULT, checkView, coversView, stdKm, zoomView, type SkewGeo, type View } from './plotcalc.ts';
 import { niceInterval } from './geom.ts';
+import { Pinch, Taps } from './gesture.ts';
 
 interface Snd { title: string; ref: number; fcst: number; lat: number; lon: number; levels: Lev[]; fcsts?: number[] }
 export const SND_MODELS = ['RAP13', 'HRRR', 'GFS20', 'AIGFS', 'RRFS-NA'];
@@ -130,11 +131,20 @@ export function openSounding(o: { station?: string; model?: string; lat?: number
     if (!prefs.plotZoom || !geo || !data) return; const m = at(e); if (!inside(m)) return; e.preventDefault();
     const p = geo.P(m[1]), t = geo.T(m[0], p); setZoom(zoomView(cur(), geo, t, p, m[0], m[1], Math.exp(-Math.max(-300, Math.min(300, e.deltaY)) * .0025)));
   }, { passive: false });
+  // Touch: tap for the readout, two fingers pinch-zoom and pan, double tap resets the zoom.
+  const tp = new Pinch(), taps = new Taps({ double: () => true, onTap: () => { }, onDouble: () => { if (zv) setZoom(null); } });
+  const isTouch = (e: PointerEvent) => e.pointerType === 'touch' && prefs.touch;
+  ov.onpointercancel = e => { tp.up(e.pointerId); taps.cancel(); drag = null; };
   ov.onpointerdown = e => {
+    if (isTouch(e)) {
+      const m0 = at(e); mouse = m0; tp.down(e.pointerId, m0); ov.setPointerCapture(e.pointerId);
+      if (tp.n >= 2) { drag = null; taps.cancel(); hover(); return; } taps.down(m0, e.timeStamp); hover();
+    }
     if (!prefs.plotZoom || !geo || !data || e.button !== 0) return; const m = at(e); if (!inside(m)) return; ov.setPointerCapture(e.pointerId);
     const p = geo.P(m[1]); drag = { mode: prefs.dragBox !== e.shiftKey ? 'box' : 'pan', x: m[0], y: m[1], t: geo.T(m[0], p), p, mx: m[0], my: m[1] };
   };
-  ov.onpointerup = () => {
+  ov.onpointerup = e => {
+    if (tp.pts.has(e.pointerId)) { const two = tp.n >= 2; tp.up(e.pointerId); if (two) { drag = null; return; } taps.up(at(e), e.timeStamp); }
     const d = drag; drag = null; if (!d || !geo) { hover(); return; }
     if (d.mode === 'box' && Math.abs(d.mx - d.x) > 8 && Math.abs(d.my - d.y) > 8) {
       const g = geo, pt = g.P(Math.min(d.y, d.my)), pb = g.P(Math.max(d.y, d.my)), tmin = g.T(Math.min(d.x, d.mx), pb), tmax = g.T(Math.max(d.x, d.mx), pb);
@@ -145,11 +155,19 @@ export function openSounding(o: { station?: string; model?: string; lat?: number
   };
   ov.ondblclick = () => { if (zv) setZoom(null); };
   ov.onpointermove = e => {
+    if (tp.pts.has(e.pointerId)) {
+      if (tp.n >= 2) {
+        const g = tp.move(e.pointerId, at(e)); if (!g || !geo || !prefs.plotZoom) return;
+        // Keep the point that was under the fingers under them as they spread and move.
+        const o: [number, number] = [g.mid[0] - g.dx, g.mid[1] - g.dy], p = geo.P(o[1]); setZoom(zoomView(cur(), geo, geo.T(o[0], p), p, g.mid[0], g.mid[1], g.f)); return;
+      }
+      tp.move(e.pointerId, at(e)); taps.move(at(e));
+    }
     mouse = at(e); const d = drag;
     if (d && geo) { d.mx = mouse[0]; d.my = mouse[1]; if (d.mode === 'pan') { setZoom(zoomView(cur(), geo, d.t, d.p, d.mx, d.my, 1)); return; } }
     hover();
   };
-  ov.onpointerleave = () => { mouse = null; hover(); };
+  ov.onpointerleave = e => { if (isTouch(e)) return; mouse = null; hover(); };
   /** Sampling readout: T, Td, RH, wind and height at the cursor's pressure. */
   function hover() {
     const W = ov.parentElement!.clientWidth, H = ov.parentElement!.clientHeight, dpr = devicePixelRatio || 1; ov.width = W * dpr; ov.height = H * dpr; ov.style.width = W + 'px'; ov.style.height = H + 'px';
@@ -171,7 +189,7 @@ export function openSounding(o: { station?: string; model?: string; lat?: number
     }
     lines.push([`Cursor ${cur.toFixed(1)}°C`, '#9ab']);
     c.font = '12px "JetBrains Mono", Menlo, monospace'; c.textBaseline = 'middle'; c.textAlign = 'left';
-    const bw = Math.max(...lines.map(l => c.measureText(l[0]).width)) + (wind ? 46 : 14), bh = lines.length * 16 + 8, bx = mx + bw + 18 > g.x1 ? mx - bw - 14 : mx + 14, by = Math.max(g.y0, Math.min(my + 10, g.y1 - bh));
+    const bw = Math.max(...lines.map(l => c.measureText(l[0]).width)) + (wind ? 46 : 14), bh = lines.length * 16 + 8, bx = Math.max(2, Math.min(W - bw - 2, mx + bw + 18 > g.x1 ? mx - bw - 14 : mx + 14)), by = Math.max(g.y0, Math.min(my + 10, g.y1 - bh));
     c.fillStyle = 'rgba(0,0,0,.86)'; c.fillRect(bx, by, bw, bh); c.strokeStyle = '#666'; c.strokeRect(bx + .5, by + .5, bw, bh);
     lines.forEach(([s, col], i) => { c.fillStyle = col; c.fillText(s, bx + 7, by + 12 + i * 16); });
     if (wind) { c.strokeStyle = '#fff'; c.lineWidth = 1.3; barb(c, bx + bw - 18, by + bh / 2 + 6, wind[0], wind[1], 22); }

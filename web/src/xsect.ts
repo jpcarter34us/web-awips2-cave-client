@@ -8,6 +8,7 @@ import { HYDRO, cm, cmapBytes, cmapNames } from './style.ts';
 import { FIELDS, KT, inUnit, toRows, type TUnit, type XS } from './xscalc.ts';
 import { field, h, onPrefs, prefs, select } from './ui.ts';
 import { FULL, boxSpan, isFull, panSpan, zoomSpan, type Span } from './plotcalc.ts';
+import { Pinch, Taps } from './gesture.ts';
 
 export interface Baseline { a: XY; b: XY }
 /** Radar section: tilt values sampled at n points along the line. */
@@ -41,6 +42,7 @@ export class CrossSection {
   private entries: Entry[] = []; private i = 0; private cache = new Map<string, XS | RX | 'busy' | Error>(); private seq = 0; private hover: { i: number; p: number } | null = null; private drawing = false; private playing = 0; private err = ''; private geo = { x0: 0, x1: 0, y0: 0, y1: 0 }; private ro: ResizeObserver; private t = 0;
   mode: LoadMode = 'Valid time seq'; tool: Tool; max = false;
   /** Zoom window along the line (zx) and down the plot from its top (zy), as fractions of the full section. */
+  private tp = new Pinch();
   private zx: Span = FULL; private zy: Span = FULL; private drag: null | { mode: 'box' | 'pan'; x: number; y: number; mx: number; my: number; zx: Span; zy: Span } = null; private unpref: () => void = () => { };
   private get zoomed() { return !isFull(this.zx) || !isFull(this.zy); }
   private resetZoom() { const was = this.zoomed; this.zx = FULL; this.zy = FULL; if (was) this.controls(); this.draw(); }
@@ -51,7 +53,20 @@ export class CrossSection {
     const set = (zx: Span, zy: Span) => { const was = this.zoomed; this.zx = zx; this.zy = zy; if (was !== this.zoomed) this.controls(); this.draw(); };
     // Wheel zooms about the cursor; dragging pans, or draws a zoom box with the Box zoom tool (shift swaps them); double-click resets.
     cv.addEventListener('wheel', e => { const f = this.frac(e); if (!ok(f)) return; e.preventDefault(); const k = Math.exp(-Math.max(-300, Math.min(300, e.deltaY)) * .0025); set(zoomSpan(this.zx, k, f[0], .01), zoomSpan(this.zy, k, f[1], .03)); }, { passive: false });
-    cv.onpointerdown = e => { const f = this.frac(e); if (e.button !== 0 || !ok(f)) return; cv.setPointerCapture(e.pointerId); this.drag = { mode: prefs.dragBox !== e.shiftKey ? 'box' : 'pan', x: f[0], y: f[1], mx: f[0], my: f[1], zx: this.zx, zy: this.zy }; };
+    // Touch: tap for the readout, two fingers pinch-zoom and pan, double tap resets the zoom.
+    const tp = this.tp, taps = new Taps({ double: () => true, onTap: () => { }, onDouble: () => { if (this.zoomed) this.resetZoom(); } }), isTouch = (e: PointerEvent) => e.pointerType === 'touch' && prefs.touch;
+    cv.onpointercancel = e => { tp.up(e.pointerId); taps.cancel(); this.drag = null; };
+    cv.addEventListener('pointerdown', e => {
+      if (!isTouch(e)) return; const b = cv.getBoundingClientRect(), p: [number, number] = [e.clientX - b.left, e.clientY - b.top]; tp.down(e.pointerId, p); cv.setPointerCapture(e.pointerId);
+      this.pt = { clientX: e.clientX, clientY: e.clientY };
+      if (tp.n >= 2) { this.drag = null; taps.cancel(); e.stopImmediatePropagation(); } else taps.down(p, e.timeStamp);
+      this.draw(); this.d.redraw();
+    });
+    cv.addEventListener('pointerup', e => {
+      if (!tp.pts.has(e.pointerId)) return; const b = cv.getBoundingClientRect(), two = tp.n >= 2; tp.up(e.pointerId);
+      if (two) { this.drag = null; e.stopImmediatePropagation(); return; } taps.up([e.clientX - b.left, e.clientY - b.top], e.timeStamp);
+    });
+    cv.onpointerdown = e => { if (tp.n >= 2) return; const f = this.frac(e); if (e.button !== 0 || !ok(f)) return; cv.setPointerCapture(e.pointerId); this.drag = { mode: prefs.dragBox !== e.shiftKey ? 'box' : 'pan', x: f[0], y: f[1], mx: f[0], my: f[1], zx: this.zx, zy: this.zy }; };
     cv.onpointerup = () => {
       const d = this.drag; this.drag = null; if (!d) return; const g = this.geo, wpx = (g.x1 - g.x0) * Math.abs(d.mx - d.x), hpx = (g.y1 - g.y0) * Math.abs(d.my - d.y);
       if (d.mode === 'box' && wpx > 8 && hpx > 8) set(boxSpan(this.zx, d.x, d.mx, .01), boxSpan(this.zy, d.y, d.my, .03)); else this.draw();
@@ -75,7 +90,19 @@ export class CrossSection {
     const grip = h('div', { class: 'xsgrip', title: 'Drag to resize' }), plot = h('div', { class: 'sndplot' }, this.cv, this.msg, this.read, this.note); this.el.append(grip, this.ctl, plot); this.el.style.height = Math.round(innerHeight * .45) + 'px';
     grip.onpointerdown = e => { grip.setPointerCapture(e.pointerId); grip.onpointermove = m => { this.el.style.height = Math.max(170, Math.min(innerHeight - 180, this.el.getBoundingClientRect().bottom - m.clientY)) + 'px'; }; grip.onpointerup = () => { grip.onpointermove = null; }; };
     this.ro = new ResizeObserver(() => this.draw()); this.ro.observe(plot);
-    this.cv.onpointermove = e => { const d = this.drag; if (d) { [d.mx, d.my] = this.frac(e); if (d.mode === 'pan') { this.zx = panSpan(d.zx, d.x - d.mx); this.zy = panSpan(d.zy, d.y - d.my); } } this.onMove(e); }; this.cv.onpointerleave = () => { this.pt = null; this.hover = null; this.read.textContent = ''; this.draw(); this.d.redraw(); };
+    this.cv.onpointermove = e => {
+      const tp = this.tp;
+      if (tp.pts.has(e.pointerId)) {
+        const b = this.cv.getBoundingClientRect(), p: [number, number] = [e.clientX - b.left, e.clientY - b.top];
+        if (tp.n >= 2) {
+          const m = tp.move(e.pointerId, p), g = this.geo; if (!m || !prefs.plotZoom || !this.data()) return; const w = g.x1 - g.x0, hh = g.y1 - g.y0;
+          // Zoom about where the fingers were, then follow them.
+          const was = this.zoomed; this.zx = panSpan(zoomSpan(this.zx, m.f, (m.mid[0] - m.dx - g.x0) / w, .01), -m.dx / w); this.zy = panSpan(zoomSpan(this.zy, m.f, (m.mid[1] - m.dy - g.y0) / hh, .03), -m.dy / hh);
+          if (was !== this.zoomed) this.controls(); this.draw(); return;
+        }
+        tp.move(e.pointerId, p);
+      }
+      const d = this.drag; if (d) { [d.mx, d.my] = this.frac(e); if (d.mode === 'pan') { this.zx = panSpan(d.zx, d.x - d.mx); this.zy = panSpan(d.zy, d.y - d.my); } } this.onMove(e); }; this.cv.onpointerleave = e => { if (e.pointerType === 'touch' && prefs.touch) return; this.pt = null; this.hover = null; this.read.textContent = ''; this.draw(); this.d.redraw(); };
     this.wireZoom();
     this.tool = this.makeTool();
   }
