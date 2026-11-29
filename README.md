@@ -61,9 +61,12 @@ File > Cache can purge the gateway's cache. Anyone who can reach the gateway can
   centres; velocity and dual-pol do not blend into empty beams, and HC takes the nearer beam) or Beam by beam (each tilt one
   beam wide), with optional beam paths. EDEX has only the lowest Level 3 tilts (often 0.5° to about 3°; velocity often
   only three), so tall storms near the radar are cut off above the top beam.
-- **Zoom in the Skew-T and cross sections**: the mouse wheel zooms about the cursor, dragging draws a box to zoom to,
-  shift-drag pans and double-click (or Reset zoom) goes back to the full plot. The Skew-T grid and pressure labels get
-  finer as you zoom. On by default; turn it off in CAVE → Preferences → Display or Options → Zoom in Skew-T / Cross Section.
+- **Zoom in the Skew-T and cross sections**: the mouse wheel zooms about the cursor and dragging pans. Click
+  **⬚ Box zoom** in the Skew-T or cross section bar to make dragging draw a box (marquee) to zoom to instead; click it
+  again to go back to panning. Shift-drag always does the other one. Double-click (or Reset zoom) goes back to the full
+  plot. The Skew-T grid and pressure labels get finer as you zoom. The cursor is a hand when dragging pans and a
+  crosshair when it draws a box. Zoom is on by default; turn it off in CAVE → Preferences → Display, which also has the
+  box-or-pan setting, or Options → Zoom in Skew-T / Cross Section.
 - **IR cloud-top height**: with sampling on, the clean longwave IR channels (10.3, 11.2 and 12.3 um) also show an
   estimated cloud-top height, e.g. "cloud top ~26 kft / 361 mb (RAP13 F01)". The gateway sends the RAP temperature and
   height profiles (the 1-degree GFS outside RAP's domain) for a 2-degree tile from the run valid nearest the image; the

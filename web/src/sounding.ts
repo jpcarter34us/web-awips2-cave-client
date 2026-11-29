@@ -30,7 +30,7 @@ export function openSounding(o: { station?: string; model?: string; lat?: number
   let zv: View | null = null, drag: null | { mode: 'box' | 'pan'; x: number; y: number; t: number; p: number; mx: number; my: number } = null;
   const cur = () => zv ?? view;
   const setZoom = (z: View | null) => { const was = !!zv; zv = z && !coversView(z, view) ? z : null; draw(); if (was !== !!zv) void controls(); };
-  const unpref = onPrefs(() => { if (!prefs.plotZoom) setZoom(null); });
+  const unpref = onPrefs(() => { if (!prefs.plotZoom) setZoom(null); void controls(); });
   const cv = h('canvas', { class: 'skewt' }), ov = h('canvas', { class: 'skewt', style: 'cursor:crosshair' }), tbl = h('div', { class: 'sndparams' }), ctl = h('div', { class: 'sndctl' }), msg = h('div', { class: 'sndmsg' });
   w.body.replaceChildren(ctl, h('div', { class: 'sndmain' }, h('div', { class: 'sndplot' }, cv, ov, msg), tbl));
   ro = new ResizeObserver(() => draw()); ro.observe(cv.parentElement!); void fresh;
@@ -75,6 +75,7 @@ export function openSounding(o: { station?: string; model?: string; lat?: number
         : [field('Forecast hour', select((data?.fcsts ?? [st.fcst ?? 0]).map(f => [String(f), `F${String(f / 3600).padStart(3, '0')}`] as [string, string]), String(st.fcst ?? 0), v => { st.fcst = +v; st.ref = data?.ref; void load(); })), h('button', { onclick: () => { msg.textContent = 'Click a point on the map'; pick((lo, la) => { st.lat = la; st.lon = lo; void load(); }); } }, 'Pick point on map')]),
       h('label', { class: 'field', title: 'Show the hodograph over the Skew-T' }, ho, 'Hodograph'),
       h('button', { class: showView ? 'on' : '', title: 'Chart view: temperature range and pressure (height) range', onclick: () => { showView = !showView; void controls(); } }, 'Chart...'),
+      ...(prefs.plotZoom ? [h('button', { class: prefs.dragBox ? 'on' : '', title: 'Box zoom: drag a box on the chart to zoom to it. Off: dragging pans. Shift-drag does the other one; the wheel always zooms.', onclick: () => { prefs.dragBox = !prefs.dragBox; } }, '⬚ Box zoom')] : []),
       ...(zv ? [h('button', { title: 'Back to the full chart (or double-click the chart)', onclick: () => setZoom(null) }, 'Reset zoom')] : []),
       ...(showView ? [viewPanel()] : []));
   }
@@ -124,14 +125,14 @@ export function openSounding(o: { station?: string; model?: string; lat?: number
   let geo: SkewGeo & { X: (t: number, p: number) => number; Y: (p: number) => number; P: (y: number) => number; T: (x: number, p: number) => number } | null = null, mouse: [number, number] | null = null;
   const at = (e: MouseEvent): [number, number] => { const b = ov.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; };
   const inside = ([x, y]: [number, number]) => !!geo && x >= geo.x0 && x <= geo.x1 && y >= geo.y0 && y <= geo.y1;
-  // Wheel zooms about the cursor; drag a box to zoom to it; shift-drag pans; double-click resets.
+  // Wheel zooms about the cursor; dragging pans, or draws a zoom box with the Box zoom tool (shift swaps them); double-click resets.
   ov.addEventListener('wheel', e => {
     if (!prefs.plotZoom || !geo || !data) return; const m = at(e); if (!inside(m)) return; e.preventDefault();
     const p = geo.P(m[1]), t = geo.T(m[0], p); setZoom(zoomView(cur(), geo, t, p, m[0], m[1], Math.exp(-Math.max(-300, Math.min(300, e.deltaY)) * .0025)));
   }, { passive: false });
   ov.onpointerdown = e => {
     if (!prefs.plotZoom || !geo || !data || e.button !== 0) return; const m = at(e); if (!inside(m)) return; ov.setPointerCapture(e.pointerId);
-    const p = geo.P(m[1]); drag = { mode: e.shiftKey && zv ? 'pan' : 'box', x: m[0], y: m[1], t: geo.T(m[0], p), p, mx: m[0], my: m[1] };
+    const p = geo.P(m[1]); drag = { mode: prefs.dragBox !== e.shiftKey ? 'box' : 'pan', x: m[0], y: m[1], t: geo.T(m[0], p), p, mx: m[0], my: m[1] };
   };
   ov.onpointerup = () => {
     const d = drag; drag = null; if (!d || !geo) { hover(); return; }
@@ -152,6 +153,7 @@ export function openSounding(o: { station?: string; model?: string; lat?: number
   /** Sampling readout: T, Td, RH, wind and height at the cursor's pressure. */
   function hover() {
     const W = ov.parentElement!.clientWidth, H = ov.parentElement!.clientHeight, dpr = devicePixelRatio || 1; ov.width = W * dpr; ov.height = H * dpr; ov.style.width = W + 'px'; ov.style.height = H + 'px';
+    ov.style.cursor = drag?.mode === 'pan' ? 'grabbing' : prefs.plotZoom && !prefs.dragBox ? 'grab' : 'crosshair';
     const c = ov.getContext('2d')!; c.scale(dpr, dpr); if (!mouse || !data || !geo) return; const [mx, my] = mouse, g = geo, L = data.levels;
     if (drag?.mode === 'box') { c.fillStyle = 'rgba(255,210,74,.12)'; c.strokeStyle = '#ffd24a'; c.lineWidth = 1; c.setLineDash([4, 3]); c.fillRect(drag.x, drag.y, drag.mx - drag.x, drag.my - drag.y); c.strokeRect(drag.x + .5, drag.y + .5, drag.mx - drag.x, drag.my - drag.y); c.setLineDash([]); }
     if (mx < g.x0 || mx > g.x1 || my < g.y0 || my > g.y1) return;

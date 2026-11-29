@@ -47,9 +47,11 @@ function outlineHome() { for (const d of [main, ...sides]) { for (const r of d.r
 /** Display preferences that apply at once (no Save needed). */
 function generalPrefs() {
   const z = h('input', { type: 'checkbox', checked: prefs.plotZoom, onchange: () => { prefs.plotZoom = z.checked; } });
+  const bx = h('input', { type: 'checkbox', checked: prefs.dragBox, onchange: () => { prefs.dragBox = bx.checked; } });
   const ct = h('input', { type: 'checkbox', checked: prefs.irCloudTop, onchange: () => { prefs.irCloudTop = ct.checked; for (const d of panes()) d.redraw(); } });
   return h('div', { style: 'display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--line);padding-top:8px' }, h('b', {}, 'Display'),
-    h('label', { class: 'field', title: 'Mouse wheel zooms about the cursor, drag a box to zoom to it, shift-drag pans, double-click resets' }, z, 'Zoom in Skew-T and cross sections (wheel, drag a box)'),
+    h('label', { class: 'field', title: 'Mouse wheel zooms about the cursor and dragging pans. The Box zoom button (or shift-drag) draws a box to zoom to. Double-click resets.' }, z, 'Zoom in Skew-T and cross sections (wheel to zoom, drag to pan)'),
+    h('label', { class: 'field', title: 'The same setting as the Box zoom button in the Skew-T and cross section bars' }, bx, 'Dragging draws a zoom box instead of panning'),
     h('label', { class: 'field', title: 'Sampling clean IR channels (10.3, 11.2, 12.3 um) also estimates cloud-top height: where the RAP (GFS outside it) temperature profile matches the brightness temperature' }, ct, 'Cloud-top height in IR satellite sample (from a model)'));
 }
 async function preferences() {
