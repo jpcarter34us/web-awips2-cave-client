@@ -2,7 +2,7 @@
 
 Read-only by design: nothing here can write to EDEX or send a product.
 """
-import hashlib, json, os, struct, time
+import hashlib, json, math, os, struct, time
 from pathlib import Path
 import numpy as np
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -389,6 +389,13 @@ def raob_plot(t: int):
 @app.get("/api/raob/data")
 def raob(station: str, ref: int):
     return edex.cache.get(("raob", station, ref), 300, lambda: derive.raob(station, ref))
+
+
+@app.get("/api/cloudtile")
+def cloud_tile(lat: float, lon: float, valid: int):
+    """Model T/height profiles for a 2-degree tile, for IR cloud-top heights (see derive.cloud_tile)."""
+    la, lo, v = math.floor(lat / 2) * 2, math.floor(lon / 2) * 2, round(valid / 3600e3) * 3600000
+    return edex.cache.get(("ct", edex.HOST, la, lo, v), 1800, lambda: derive.cloud_tile(la, lo, v))
 
 
 @app.get("/api/modelsounding")

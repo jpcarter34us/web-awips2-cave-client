@@ -25,7 +25,7 @@ export function openSounding(o: { station?: string; model?: string; lat?: number
   const { win: w, fresh } = win('nsharp', 'NSHARP', 1080, 660, () => { ro?.disconnect(); unpref(); if (active === me) active = null; });
   let ro: ResizeObserver | undefined;
   const st = { ...o, follow: o.follow ?? true }; let data: Snd | null = null, busy = false, err = '', seq = 0, synced = false;
-  let showView = false;
+  let showView = false, hodoOn = localStorage.getItem('skewtHodo') !== '0';
   // Zoom: a temporary view over the chart view; null when not zoomed.
   let zv: View | null = null, drag: null | { mode: 'box' | 'pan'; x: number; y: number; t: number; p: number; mx: number; my: number } = null;
   const cur = () => zv ?? view;
@@ -69,9 +69,11 @@ export function openSounding(o: { station?: string; model?: string; lat?: number
       st.ref = undefined; st.fcst = 0; if (v === 'obs') { st.station = stations.find(s => s.name === 'KOUN')?.id ?? stations[0]?.id; } else { st.station = undefined; st.model = v; st.lat ??= data?.lat ?? 35.2; st.lon ??= data?.lon ?? -97.4; } void load();
     });
     const fol = h('input', { type: 'checkbox', checked: st.follow, onchange: () => { st.follow = fol.checked; if (st.follow && lastValid) me.sync(lastValid); } });
+    const ho = h('input', { type: 'checkbox', checked: hodoOn, onchange: () => { hodoOn = ho.checked; localStorage.setItem('skewtHodo', hodoOn ? '1' : '0'); draw(); } });
     ctl.replaceChildren(field('Source', src), h('label', { class: 'field', title: 'Match the main display frame time. Left/Right arrows step the sounding when this window has focus.' }, fol, 'Follow loop'),
       ...(st.station ? [field('Station', select([...stations].sort((a, b) => a.name.localeCompare(b.name)).map(s => [s.id, s.name] as [string, string]), st.station, v => { st.station = v; st.ref = undefined; void load(); })), field('Time', select(times.map(t => [String(t), zlabel(t)] as [string, string]), String(st.ref), v => { st.ref = +v; void load(); }))]
         : [field('Forecast hour', select((data?.fcsts ?? [st.fcst ?? 0]).map(f => [String(f), `F${String(f / 3600).padStart(3, '0')}`] as [string, string]), String(st.fcst ?? 0), v => { st.fcst = +v; st.ref = data?.ref; void load(); })), h('button', { onclick: () => { msg.textContent = 'Click a point on the map'; pick((lo, la) => { st.lat = la; st.lon = lo; void load(); }); } }, 'Pick point on map')]),
+      h('label', { class: 'field', title: 'Show the hodograph over the Skew-T' }, ho, 'Hodograph'),
       h('button', { class: showView ? 'on' : '', title: 'Chart view: temperature range and pressure (height) range', onclick: () => { showView = !showView; void controls(); } }, 'Chart...'),
       ...(zv ? [h('button', { title: 'Back to the full chart (or double-click the chart)', onclick: () => setZoom(null) }, 'Reset zoom')] : []),
       ...(showView ? [viewPanel()] : []));
@@ -117,7 +119,7 @@ export function openSounding(o: { station?: string; model?: string; lat?: number
     c.strokeStyle = '#fff'; c.lineWidth = 1.1; let ly = 1e9; for (const l of L) if (l.u !== null && l.v !== null && l.p >= PT && l.p <= PB && ly - Y(l.p) > 13) { ly = Y(l.p); barb(c, x1 + 12, ly, Math.atan2(-l.u, -l.v), Math.hypot(l.u, l.v), 22); }
     c.fillStyle = '#fff'; c.textAlign = 'left'; c.font = '600 13px system-ui'; c.fillText(`${data.title}  ${zlabel(data.ref)}${data.fcst ? `  F${String(data.fcst / 3600).padStart(3, '0')} valid ${zlabel(data.ref + data.fcst * 1000)}` : st.station ? '' : '  F000'}`, x0, 12);
     if (zv) { c.font = '11px system-ui'; c.textAlign = 'left'; const t = `Zoomed ${PB.toFixed(0)}-${PT.toFixed(0)} mb, ${TMIN.toFixed(0)} to ${TMAX.toFixed(0)}°C  (double-click to reset)`; c.fillStyle = 'rgba(0,0,0,.75)'; c.fillRect(x0 + 1, y1 - 19, c.measureText(t).width + 8, 17); c.fillStyle = '#ffd24a'; c.fillText(t, x0 + 5, y1 - 10); }
-    drawHodo(c, L, A, x1 - hodo - 42, y0 + 4, hodo); table(A, L); hover();
+    if (hodoOn) drawHodo(c, L, A, x1 - hodo - 42, y0 + 4, hodo); table(A, L); hover();
   }
   let geo: SkewGeo & { X: (t: number, p: number) => number; Y: (p: number) => number; P: (y: number) => number; T: (x: number, p: number) => number } | null = null, mouse: [number, number] | null = null;
   const at = (e: MouseEvent): [number, number] => { const b = ov.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; };

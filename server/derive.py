@@ -327,6 +327,64 @@ def _w(td, p):
     return 0.622 * e / max(1, p - e)
 
 
+CLOUD_MODELS = ("RAP13", "GFS1p0")
+
+
+def cloud_tile(lat0, lon0, valid, size=2.0):
+    """Model temperature and height profiles over a size-degree tile, from the run valid nearest `valid`.
+
+    Used to turn an infrared brightness temperature into an estimated cloud-top height: the client
+    finds where the profile at the sampled point reaches that temperature. Tries RAP first, then
+    the global GFS outside RAP's domain.
+    """
+    err = "no model covers this point"
+    for model in CLOUD_MODELS:
+        try:
+            lv = [l for l in edex.levels("grid", model, "T") if str(l).endswith("MB") and "_" not in str(l)
+                  and 70 <= float(str(l)[:-2]) <= 1050]
+            if not lv:
+                continue
+            ts = edex.times("grid", model, "T", str(min(lv, key=lambda l: abs(float(str(l)[:-2]) - 500))))
+            near = [t for t in ts if abs(edex.ref_ms(t) + edex.fcst_s(t) * 1000 - valid) <= 90 * 60e3]
+            if not near:
+                err = f"no {model} run valid near this time"
+                continue
+            # Newest run, then the forecast closest to the satellite time.
+            t = max(near, key=lambda t: (edex.ref_ms(t), -abs(edex.ref_ms(t) + edex.fcst_s(t) * 1000 - valid)))
+            m = 0.25
+            r = edex.request("grid", model, ("T", "GH"), lv, box(lon0 - m, lat0 - m, lon0 + size + m, lat0 + size + m))
+            gs = edex.dal().getGridData(r, [t])
+            if not gs:
+                continue
+            lo, la = (np.asarray(a, dtype="f8") for a in gs[0].getLatLonCoords())
+            P = {}
+            for g in gs:
+                p_ = float(str(g.getLevel())[:-2])
+                a = np.asarray(g.getRawData(), dtype="f8").ravel()
+                a[~np.isfinite(a) | (np.abs(a) > 9e5)] = np.nan
+                P.setdefault(p_, {})[str(g.getParameter())] = a
+            ps = sorted((p_ for p_ in P if {"T", "GH"} <= P[p_].keys()), reverse=True)
+            if len(ps) < 5:
+                continue
+            rnd = lambda a, n: [None if not math.isfinite(x) else round(float(x), n) for x in a]
+            # Surface pressure (hPa), so levels below the ground (extrapolated by the model) are left out.
+            ps0 = None
+            try:
+                l0 = next((l for l in edex.levels("grid", model, "P") if str(l) == "0.0SFC"), None)
+                if l0:
+                    s0 = edex.dal().getGridData(edex.request("grid", model, ("P",), [l0], box(lon0 - m, lat0 - m, lon0 + size + m, lat0 + size + m)), [t])
+                    if s0 and np.asarray(s0[0].getRawData()).size == lo.size:
+                        ps0 = rnd(np.asarray(s0[0].getRawData(), dtype="f8").ravel() / 100, 1)
+            except Exception:
+                edex.reset()
+            return {"model": model, "ref": edex.ref_ms(t), "fcst": edex.fcst_s(t), "lat": rnd(la.ravel(), 3), "lon": rnd(lo.ravel(), 3), "ps": ps0,
+                    "p": ps, "t": [rnd(P[p_]["T"], 1) for p_ in ps], "z": [rnd(P[p_]["GH"], 0) for p_ in ps]}
+        except Exception as e:   # outside this model's grid, or EDEX hiccup: try the next model
+            err = f"{model}: {e}"
+            edex.reset()
+    raise KeyError(err)
+
+
 def model_sounding(model, lat, lon, ref, fcst):
     lv = [l for l in edex.levels("grid", model, "T") if str(l).endswith("MB") and "_" not in str(l)
           and 100 <= float(str(l)[:-2]) <= 1050]

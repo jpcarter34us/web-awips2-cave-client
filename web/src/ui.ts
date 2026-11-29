@@ -51,6 +51,9 @@ export const prefs = {
   /** Wheel and box zoom in the Skew-T and cross sections (on unless turned off). */
   get plotZoom() { return localStorage.getItem('plotZoom') !== '0'; },
   set plotZoom(v: boolean) { localStorage.setItem('plotZoom', v ? '1' : '0'); listeners.forEach(f => f()); },
+  /** Model-estimated cloud-top height in the sample of IR satellite channels (on unless turned off). */
+  get irCloudTop() { return localStorage.getItem('irCloudTop') !== '0'; },
+  set irCloudTop(v: boolean) { localStorage.setItem('irCloudTop', v ? '1' : '0'); listeners.forEach(f => f()); },
 };
 const listeners = new Set<() => void>();
 /** Call fn when a preference changes; returns the unsubscribe. */

@@ -46,7 +46,7 @@ File > Cache can purge the gateway's cache. Anyone who can reach the gateway can
   pressure centers, QPF, probability of exceeding flash flood guidance).
 - **VAD Wind Profile**: in each WSR-88D's radar menu. Time-height barbs coloured by RMS error; hover for values.
 - **NSHARP**: follows the main loop's frame time (Follow loop). Click the sounding, then Left/Right step it on its own.
-  Hover the Skew-T for T, Td, RH, height and wind at that pressure.
+  Hover the Skew-T for T, Td, RH, height and wind at that pressure. Untick Hodograph to hide it (remembered).
   **Chart...** sets the temperature range and the top and bottom pressure (height); the choice is kept, and
   **Default view** returns to -40 to 50°C, 1050 to 100 mb.
 - **Colour tables**: Options → Color Tables switches between Modern (default: smooth reflectivity, velocity and water
@@ -64,6 +64,14 @@ File > Cache can purge the gateway's cache. Anyone who can reach the gateway can
 - **Zoom in the Skew-T and cross sections**: the mouse wheel zooms about the cursor, dragging draws a box to zoom to,
   shift-drag pans and double-click (or Reset zoom) goes back to the full plot. The Skew-T grid and pressure labels get
   finer as you zoom. On by default; turn it off in CAVE → Preferences → Display or Options → Zoom in Skew-T / Cross Section.
+- **IR cloud-top height**: with sampling on, the clean longwave IR channels (10.3, 11.2 and 12.3 um) also show an
+  estimated cloud-top height, e.g. "cloud top ~26 kft / 361 mb (RAP13 F01)". The gateway sends the RAP temperature and
+  height profiles (the 1-degree GFS outside RAP's domain) for a 2-degree tile from the run valid nearest the image; the
+  height is where the profile, going up from the ground, first reaches the brightness temperature. Colder than the
+  tropopause reads as an overshooting top; within 1.5 K of the lowest level above ground reads as clear or fog/low cloud.
+  Hold the cursor still for a moment to fetch a tile (a few seconds, then cached). It is an estimate: thin cirrus reads
+  too low, and in warm, moist air a low cloud can read higher than it is. Turn it off in Preferences → Display or
+  Options → IR Cloud-Top Height in Sample.
 - **Load log**: click the loading readout in the status bar (it reads "Load log" when idle). It lists each product in
   each pane with how many of its frames have loaded, are waiting or failed (hover for the errors), and every request to
   the gateway: queued, loading, done or failed, with time queued, load time and size. Filter to Pending or Failed, Pause
@@ -120,6 +128,7 @@ fetches those and caches them for a few minutes, so it needs outbound HTTPS to t
 | `web/src/upperair.ts`, `plotcalc.ts` | Upper air station plots; height coding and Skew-T view limits |
 | `server/xsect.py`, `web/src/xsect.ts`, `xscalc.ts` | Cross sections: sampling, pane and baselines, derived fields |
 | `server/rgb.py` | GOES multi-channel RGB composites (GeoColor, Airmass and others) |
+| `server/derive.py` (`cloud_tile`), `web/src/cloudtop.ts`, `cloudcalc.ts` | IR cloud-top height from model profiles |
 | `web/src/activity.ts` | Load log window: products' frame status and the gateway request log (`api.ts`) |
 | `web/src/storms.ts`, `stormcalc.ts` | Radar storm tracks (STI): drawing, hover and click; paths and places ahead |
 | `web/src/sites.ts` | Clickable RAOB and WSR-88D site layers |

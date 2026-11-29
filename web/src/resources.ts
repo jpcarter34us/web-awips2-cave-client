@@ -1,3 +1,5 @@
+import { cloudTopText } from './cloudtop.ts';
+import { prefs } from './ui.ts';
 import { bin, cachedJson, json, grid, radar, q, type Geo, type Time, type Grid, type Radar, type Ob, type Warn, type Feature } from './api.ts';
 import { GL, type View, type Mesh, type Lines } from './gl.ts';
 import * as geom from './geom.ts';
@@ -293,8 +295,15 @@ export class Satellite extends ImageResource {
     if (!this.userStyle) this.style ??= satStyle(this.param, g.h.unit, g.h.min, g.h.max);
     return g;
   }
-  drawGL(s: Scene, g: Grid, e: Entry) { if (!g.h.empty) this.drawGrid(s, g, e); }
-  sample(g: Grid, lon: number, lat: number) { return this.sampleG(g, lon, lat); }
+  private scene?: Scene; private curE?: Entry;
+  /** Clean longwave IR window channels, whose brightness temperature is about the cloud-top temperature. */
+  get ir() { return /^CH-1[345]\b/.test(this.param); }
+  drawGL(s: Scene, g: Grid, e: Entry) { this.scene = s; this.curE = e; if (!g.h.empty) this.drawGrid(s, g, e); }
+  sample(g: Grid, lon: number, lat: number) {
+    const base = this.sampleG(g, lon, lat), s = this.scene, e = this.curE; if (!base || !this.ir || !prefs.irCloudTop || !s || !e) return base;
+    const v = geom.sampleGrid(g, lon, lat); if (v === null) return base; const bt = /C/.test(g.h.unit) && !/K/.test(g.h.unit) ? v + 273.15 : v;
+    const ct = cloudTopText(lon, lat, e.valid, bt, () => s.redraw()); return ct ? `${base}  ${ct}` : base;
+  }
   legend(e?: Entry) { return `${this.name}${this.style?.unit ? ` (${this.style.unit})` : ''}${e ? this.timeLabel(e) : ''}`; }
 }
 /** Multi-channel composites made by the gateway (see server/rgb.py). */
