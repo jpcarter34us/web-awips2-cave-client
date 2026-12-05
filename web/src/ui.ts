@@ -66,6 +66,9 @@ export const prefs = {
   /** Mobile layout (compact toolbar, side panes hidden): automatic on phones and small windows, always on, or off. */
   get mobile(): MobileMode { const v = localStorage.getItem('mobileMode'); return v === 'on' || v === 'off' ? v : 'auto'; },
   set mobile(v: MobileMode) { localStorage.setItem('mobileMode', v); listeners.forEach(f => f()); },
+  /** In mobile layout, Sample uses a crosshair fixed at the centre of the map (on unless turned off). */
+  get centreSample() { return localStorage.getItem('centreSample') !== '0'; },
+  set centreSample(v: boolean) { localStorage.setItem('centreSample', v ? '1' : '0'); listeners.forEach(f => f()); },
   /** Start with the side panes hidden on phones (on unless turned off). */
   get phoneNoSides() { return localStorage.getItem('phoneNoSides') !== '0'; },
   set phoneNoSides(v: boolean) { localStorage.setItem('phoneNoSides', v ? '1' : '0'); listeners.forEach(f => f()); },

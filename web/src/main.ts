@@ -49,12 +49,14 @@ function generalPrefs() {
   const z = h('input', { type: 'checkbox', checked: prefs.plotZoom, onchange: () => { prefs.plotZoom = z.checked; } });
   const bx = h('input', { type: 'checkbox', checked: prefs.dragBox, onchange: () => { prefs.dragBox = bx.checked; } });
   const tg = h('input', { type: 'checkbox', checked: prefs.touch, onchange: () => { prefs.touch = tg.checked; } });
+  const cs = h('input', { type: 'checkbox', checked: prefs.centreSample, onchange: () => { prefs.centreSample = cs.checked; ui(); } });
   const ps = h('input', { type: 'checkbox', checked: prefs.phoneNoSides, onchange: () => { prefs.phoneNoSides = ps.checked; work.classList.toggle('nosides', mobileSides()); } });
   const touchBox = h('div', { style: 'display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--line);padding-top:8px' }, h('b', {}, 'Mobile and touch'),
     h('span', { class: 'hint' }, `This device: ${device.label}${device.touch ? ' (touch)' : ''}. Gestures are on by default on phones and tablets.`),
     field('Mobile layout', select([['auto', 'Automatic (phones and small windows)'], ['on', 'On'], ['off', 'Off']], prefs.mobile, v => setMobile(v as MobileMode))),
     h('label', { class: 'field', title: 'Pinch to zoom, two-finger drag, long press for the map or product menu, two-finger tap to zoom out. Also pinch in the Skew-T and cross sections.' }, tg, 'Touch gestures (pinch zoom, long press menus)'),
     field('Double tap on the map', select([['sample', 'Pin a sample readout'], ['zoom', 'Zoom in'], ['off', 'Nothing']], prefs.dblTap, v => { prefs.dblTap = v as DblTap; })),
+    h('label', { class: 'field', title: 'With Sample on in mobile layout, a crosshair stays in the centre of the map and the readout shows what is under it; pan and zoom to move the map beneath it' }, cs, 'Sample at a fixed centre crosshair in mobile layout'),
     h('label', { class: 'field', title: 'Phones start with the side panes hidden; CAVE > Side panes shows them' }, ps, 'Hide side panes in mobile layout (phones, or when On)'));
   const ct = h('input', { type: 'checkbox', checked: prefs.irCloudTop, onchange: () => { prefs.irCloudTop = ct.checked; for (const d of panes()) d.redraw(); } });
   const disp = h('div', { style: 'display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--line);padding-top:8px' }, h('b', {}, 'Display'),
@@ -269,6 +271,8 @@ addEventListener('resize', setCompact);
 function stop(f: () => void) { main.looping = false; f(); ui(); }
 let uiQ = false; function ui() { if (!uiQ) { uiQ = true; requestAnimationFrame(() => { uiQ = false; drawUi(); }); } }
 function drawUi() {
+  const fixed = compact && prefs.centreSample; for (const d of panes()) { const f = fixed && d === main; if (d.fixedSample !== f) { d.fixedSample = f; d.redraw(); } }
+  samp.title = fixed ? 'Sample at the centre crosshair: pan and zoom to move the map under it (S)' : 'Sampling (S)';
   play.textContent = compact ? (main.looping ? '⏸' : '⟳') : main.looping ? '⏸ Stop' : '⟳ Loop'; play.classList.toggle('on', main.looping); samp.classList.toggle('on', main.sampling); pbtn.forEach((b, i) => b.classList.toggle('on', main.panels === LAYOUTS[i][0]));
   const f = main.frames[main.idx]; fl.textContent = f ? compact ? `${main.idx + 1}/${main.frames.length} ${new Date(f.valid).toISOString().slice(11, 16).replace(':', '')}Z` : `${main.idx + 1}/${main.frames.length}  ${zlabel(f.valid)}` : compact ? 'No data' : 'No products loaded';
   xbtn.classList.toggle('on', !!xs); xs?.follow(); soundingFollow(f?.valid); const names = [...SCALES.map(s => s.name), ...(home ? [homeName()] : []), `Radar (${radar.toUpperCase()})`]; if (![...SCALES.map(s => s.name), ''].includes(main.scale.name) && !names.includes(main.scale.name)) names.push(main.scale.name); if ([...scaleSel.options].map(o => o.value).join() !== names.join()) scaleSel.replaceChildren(...names.map(n => h('option', { value: n }, n))); scaleSel.value = main.scale.name; modeSel.value = main.mode; frameSel.value = String(main.nFrames);

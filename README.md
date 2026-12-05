@@ -89,6 +89,10 @@ File > Cache can purge the gateway's cache. Anyone who can reach the gateway can
   window under 600 px wide or 500 px tall use a compact layout; On forces it everywhere and Off never uses it. The compact layout: the menus scroll sideways on one row,
   the toolbar keeps only previous / loop / next, the frame time and Sample, and **⋯** shows the rest (scale, Clear, load
   mode, frame count, layouts, Image, WarnGen, NSHARP, Browser, Cross Section). The status bar drops the server name.
+  **Centre crosshair sampling**: in the mobile layout, turning Sample on fixes a crosshair at the centre of the map with
+  the sample readout as a tooltip under it. Pan and pinch to move the map beneath it; the status bar shows the
+  crosshair's lat/lon. Turn it off with "Sample at a fixed centre crosshair in mobile layout" in Preferences → Mobile
+  and touch (on by default), and sampling follows your finger or pointer as usual.
 - **Load log**: click the loading readout in the status bar (it reads "Load log" when idle). It lists each product in
   each pane with how many of its frames have loaded, are waiting or failed (hover for the errors), and every request to
   the gateway: queued, loading, done or failed, with time queued, load time and size. Filter to Pending or Failed, Pause

@@ -162,20 +162,36 @@ export class Display {
       c.save(); c.beginPath(); c.rect(r.x, r.y, r.w, r.h); c.clip();
       for (const o of list) try { o.q.drawGL(s, o.p, o.e!); o.q.drawOverlay(s, o.p, o.e!); } catch (e) { o.q.error = (e as Error).message; console.error(o.q.name, e); }
       for (const t of this.tools) t.draw(s);
-      if (this.mouse && this.interactive) this.drawCursor(c, r, pi, list, s);
+      const cp = this.cursorAt(); if (cp && this.interactive) this.drawCursor(c, r, pi, list, s, cp);
       c.restore();
       if (this.panels > 1) { c.strokeStyle = '#666'; c.lineWidth = 1; c.strokeRect(r.x + .5, r.y + .5, r.w - 1, r.h - 1); if (this.loadPanel === pi) { c.fillStyle = '#ff0'; c.font = 'bold 18px system-ui'; c.textAlign = 'left'; c.textBaseline = 'alphabetic'; c.fillText('L', r.x + 8, r.y + r.h - 10); } }
     });
     g.disable(g.SCISSOR_TEST); this.drawLegends(rects);
   }
-  private drawCursor(c: CanvasRenderingContext2D, r: { x: number; y: number; w: number; h: number }, pi: number, list: { q: Resource; p: any; e?: Entry }[], s: Scene) {
-    const rs = this.rects(), m = this.mouse!, mp = this.panelAt(...m), ox = m[0] - rs[mp].x + r.x, oy = m[1] - rs[mp].y + r.y;
-    if (pi !== mp || this.pin) { c.strokeStyle = '#fff'; c.lineWidth = 1; c.beginPath(); c.moveTo(ox - 7, oy); c.lineTo(ox + 7, oy); c.moveTo(ox, oy - 7); c.lineTo(ox, oy + 7); c.stroke(); }
+  /**
+   * Mobile layout's centre sampling: with Sample on, a crosshair stays fixed in the middle of the first
+   * panel and the readout is for whatever is under it, so panning and zooming move the sample point.
+   */
+  fixedSample = false;
+  get centreSampling() { return this.fixedSample && this.sampling; }
+  /** Where the sample readout is taken: the fixed centre, a pinned point or the mouse. */
+  private cursorAt(): XY | null { if (!this.centreSampling) return this.mouse; const r = this.rects()[0]; return [r.x + r.w / 2, r.y + r.h / 2]; }
+  private drawCursor(c: CanvasRenderingContext2D, r: { x: number; y: number; w: number; h: number }, pi: number, list: { q: Resource; p: any; e?: Entry }[], s: Scene, m: XY) {
+    const rs = this.rects(), mp = this.panelAt(...m), ox = m[0] - rs[mp].x + r.x, oy = m[1] - rs[mp].y + r.y, fixed = this.centreSampling;
+    if (fixed) {
+      // A large crosshair with a gap, so the data right under it stays visible.
+      const arm = (a: number, b: number) => { c.moveTo(ox + a, oy); c.lineTo(ox + b, oy); c.moveTo(ox - a, oy); c.lineTo(ox - b, oy); c.moveTo(ox, oy + a); c.lineTo(ox, oy + b); c.moveTo(ox, oy - a); c.lineTo(ox, oy - b); };
+      c.beginPath(); arm(5, 20); c.strokeStyle = '#000'; c.lineWidth = 4; c.stroke(); c.beginPath(); arm(5, 20); c.strokeStyle = '#fff'; c.lineWidth = 1.6; c.stroke();
+      c.beginPath(); c.arc(ox, oy, 1.5, 0, 7); c.fillStyle = '#fff'; c.fill();
+      if (pi === 0) { const ll = s.toLL(ox, oy); this.onHover(Number.isFinite(ll[0]) ? ll : null); }
+    } else if (pi !== mp || this.pin) { c.strokeStyle = '#fff'; c.lineWidth = 1; c.beginPath(); c.moveTo(ox - 7, oy); c.lineTo(ox + 7, oy); c.moveTo(ox, oy - 7); c.lineTo(ox, oy + 7); c.stroke(); }
     if (!this.sampling && !this.pin && !list.some(o => o.q.hoverSample)) return; const [lon, lat] = s.toLL(ox, oy); if (!Number.isFinite(lon)) return;
     const lines = list.filter(o => o.q.kind !== 'map' && (this.sampling || !!this.pin || o.q.hoverSample)).map(o => ({ t: o.q.sample(o.p, lon, lat), col: o.q.kind === 'graphic' ? o.q.color : '#fff' })).filter(x => x.t);
     c.font = '12px "JetBrains Mono", Menlo, monospace'; c.textAlign = 'left'; c.textBaseline = 'top';
-    const w = Math.max(0, ...lines.map(l => c.measureText(l.t).width)), x = ox + 16 + w > r.x + r.w ? Math.max(r.x + 4, ox - w - 14) : ox + 14;
-    lines.forEach((l, i) => { const y = oy + 8 + i * 16; c.fillStyle = 'rgba(0,0,0,.75)'; c.fillRect(x - 3, y - 2, c.measureText(l.t).width + 6, 16); c.fillStyle = l.col; c.fillText(l.t, x, y); });
+    const w = Math.max(0, ...lines.map(l => c.measureText(l.t).width));
+    // Fixed crosshair: the readout sits centred under it like a tooltip.
+    const x = fixed ? Math.max(r.x + 4, Math.min(r.x + r.w - w - 4, ox - w / 2)) : ox + 16 + w > r.x + r.w ? Math.max(r.x + 4, ox - w - 14) : ox + 14, y0 = fixed ? oy + 26 : oy + 8;
+    lines.forEach((l, i) => { const y = y0 + i * 16; c.fillStyle = 'rgba(0,0,0,.75)'; c.fillRect(x - 3, y - 2, c.measureText(l.t).width + 6, 16); c.fillStyle = l.col; c.fillText(l.t, x, y); });
   }
   private legKey = '';
   private drawLegends(rects: { x: number; y: number; w: number; h: number }[]) {
@@ -245,7 +261,7 @@ export class Display {
     });
     this.ov.addEventListener('contextmenu', e => e.preventDefault());
     this.ov.addEventListener('pointerdown', e => {
-      if (!this.interactive) return; const p = pos(e); this.ov.setPointerCapture(e.pointerId); (document.activeElement as HTMLElement)?.blur?.();
+      if (!this.interactive) return; const p = pos(e); try { this.ov.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ } (document.activeElement as HTMLElement)?.blur?.();
       if (touch(e)) {
         pinch.down(e.pointerId, p);
         if (pinch.n >= 2) { taps.cancel(); if (this.active) { this.active.up(); this.active = null; } drag = null; two = { t: e.timeStamp }; return; }
