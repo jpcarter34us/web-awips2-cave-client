@@ -144,6 +144,9 @@ File > Cache can purge the gateway's cache. Anyone who can reach the gateway can
     the most urgent (warnings, then watches, then advisories; the smallest area first) and says how many there are.
 - **Radar VCP**: radar legends show the volume coverage pattern and mode (e.g. "VCP212 Precip", "VCP35 Clear Air"), and a
   badge beside the colour bar repeats it; hover the badge for the pattern's description.
+- **US Highways**: Maps → US Highways draws the U.S. routes from EDEX's road network (`mapdata.highway` rows with
+  `hwy_type` U). The first load takes a few seconds; the gateway then keeps it on disk. Colour, width and line style are
+  in its legend menu (Show Map Legends).
 - **Site layers**: Maps → RAOB Sites and WSR-88D Sites. Click a RAOB ring for its sounding, or a radar diamond for its
   0.5° base reflectivity (centred in a single panel, or loaded into the clicked panel of a multi-panel layout). Where a
   RAOB shares a radar's site, a small menu asks which.

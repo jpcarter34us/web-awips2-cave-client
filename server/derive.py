@@ -472,12 +472,13 @@ def model_sounding(model, lat, lon, ref, fcst):
 
 
 # ---------------------------------------------------------------- maps
-MAPS = {  # name: (table, geometry column, attributes)
+MAPS = {  # name: (table, geometry column, attributes[, (filter column, value)])
     "world": ("world", "the_geom_0_064", ("name",)),
     "states": ("states", "the_geom_0_004", ("state", "name")),
     "county": ("county", "the_geom_0_004", ("countyname", "state", "cwa", "fips", "time_zone")),
     "cwa": ("cwa", "the_geom_0_004", ("wfo", "citystate")),
     "interstate": ("interstate", "the_geom_0_004", ("name",)),
+    "ushwy": ("highway", "the_geom_0_004", ("hwy_symbol",), ("hwy_type", "U")),  # US highways from the road network
     "lake": ("lake", "the_geom_0_004", ("name",)),
     "rfc": ("rfc", "the_geom_0_016", ("site_id",)),
     "artcc": ("artcc", "the_geom_0_016", ("artcc",)),
@@ -503,8 +504,11 @@ def map_file(name, cache):
     f = cache / f"map_{name}.json"
     if f.exists():
         return f
-    table, geom, attrs = MAPS[name]
-    r = edex.request("maps", params=attrs, table="mapdata." + table, geomField=geom)
+    table, geom, attrs, *flt = MAPS[name]
+    if flt:  # only the rows whose filter column has the value, e.g. hwy_type U
+        r = edex.request("maps", flt[0][1], params=attrs, table="mapdata." + table, geomField=geom, locationField=flt[0][0])
+    else:
+        r = edex.request("maps", params=attrs, table="mapdata." + table, geomField=geom)
     feats = []
     for x in edex.dal().getGeometryData(r, []):
         rs = rings(x.getGeometry())
