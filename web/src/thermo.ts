@@ -20,6 +20,19 @@ export function lcl(t: number, td: number, p: number) {
   const T = t + K, D = td + K, TL = 1 / (1 / (D - 56) + Math.log(T / D) / 800) + 56;
   return { p: p * Math.pow(TL / T, 1 / .2854), t: TL - K };
 }
+/** Equivalent potential temperature, K. */
+export function thetaE(t: number, td: number, p: number) { const c = lcl(t, td, p), w = mixr(td, p); return theta(t, p) * Math.exp((3.376 / (c.t + K) - .00254) * 1000 * w * (1 + .81 * w)); }
+/** Wet-bulb temperature: lift to the LCL, then back down the moist adiabat. */
+export function wetBulb(t: number, td: number, p: number) { const c = lcl(t, td, p); return c.p >= p ? t : moistStep(c.t, c.p, p); }
+/** Wet-bulb potential temperature of a saturated point: the moist adiabat through it at 1000 mb, °C. */
+export const thetaW = (t: number, p: number) => moistStep(t, p, 1000);
+/** Storm-relative helicity (m²/s²) from the surface to top m AGL for storm motion sm (u, v kt). */
+export function srhFor(L: Lev[], sm: [number, number], top: number): number | null {
+  const s = L[0], W = (h: number): [number, number] | null => { const u = atZ(L, 'u', s.z + h), v = atZ(L, 'v', s.z + h); return u === null || v === null ? null : [u, v]; };
+  let a = s.u !== null && s.v !== null ? [s.u, s.v] as [number, number] : W(1), h = 0;
+  for (let z = 100; z <= top; z += 100) { const b = W(z); if (!a || !b) return null; h += (b[0] - sm[0]) * (a[1] - sm[1]) - (a[0] - sm[0]) * (b[1] - sm[1]); a = b; }
+  return h / (1.94384 * 1.94384);
+}
 export function at(L: Lev[], key: 't' | 'td' | 'z' | 'u' | 'v', p: number): number | null {
   for (let i = 0; i < L.length - 1; i++) if (L[i].p >= p && L[i + 1].p <= p) {
     const a = L[i][key], b = L[i + 1][key]; if (a === null || b === null) return a ?? b;
@@ -62,7 +75,7 @@ export function analyze(L: Lev[]): Analysis {
   let n = 0, thm = 0, wm = 0; for (let p = s.p; p >= s.p - 100; p -= 5) { const t = at(L, 't', p), d = at(L, 'td', p); if (t !== null && d !== null) { thm += theta(t, p); wm += mixr(d, p); n++; } }
   const ml = n ? parcel(L, s.p, thm / n * Math.pow(s.p / 1000, .2854) - K, Math.min(thm / n * Math.pow(s.p / 1000, .2854) - K, dewFromW(wm / n, s.p))) : sb;
   // Most unstable: highest equivalent potential temperature in the lowest 300 mb.
-  let best = moist[0] ?? s, bt = -1; for (const l of moist) if (l.p >= s.p - 300) { const c = lcl(l.t, l.td!, l.p), w = mixr(l.td!, l.p), te = theta(l.t, l.p) * Math.exp((3.376 / (c.t + K) - .00254) * 1000 * w * (1 + .81 * w)); if (te > bt) { bt = te; best = l; } }
+  let best = moist[0] ?? s, bt = -1; for (const l of moist) if (l.p >= s.p - 300) { const te = thetaE(l.t, l.td!, l.p); if (te > bt) { bt = te; best = l; } }
   const mu = best === s ? sb : parcel(L, best.p, best.t, best.td!);
   let pw = 0; for (let i = 0; i < moist.length - 1; i++) pw += (mixr(moist[i].td!, moist[i].p) + mixr(moist[i + 1].td!, moist[i + 1].p)) / 2 * (moist[i].p - moist[i + 1].p) * 100 / g;
   const W = (h: number): [number, number] | null => { const u = atZ(L, 'u', s.z + h), v = atZ(L, 'v', s.z + h); return u === null || v === null ? null : [u, v]; };
@@ -71,7 +84,7 @@ export function analyze(L: Lev[]): Analysis {
   let rm: [number, number] | null = null, lm: [number, number] | null = null;
   const m6 = mean(0, 6000), lo = mean(0, 500), hi = mean(5500, 6000);
   if (m6 && lo && hi) { const dx = hi[0] - lo[0], dy = hi[1] - lo[1], M = Math.hypot(dx, dy) || 1, D = 7.5 * 1.94384; rm = [m6[0] + D * dy / M, m6[1] - D * dx / M]; lm = [m6[0] - D * dy / M, m6[1] + D * dx / M]; }
-  const srh = (top: number) => { if (!rm) return null; let h = 0, a = w0; for (let z = 100; z <= top; z += 100) { const b = W(z); if (!a || !b) return null; h += (b[0] - rm[0]) * (a[1] - rm[1]) - (a[0] - rm[0]) * (b[1] - rm[1]); a = b; } return h / (1.94384 * 1.94384); };
+  const srh = (top: number) => rm ? srhFor(L, rm, top) : null;
   const t = (p: number) => at(L, 't', p), td = (p: number) => at(L, 'td', p), z = (p: number) => at(L, 'z', p);
   const t3 = atZ(L, 't', s.z + 3000), lr75 = t(700) !== null && t(500) !== null ? (t(700)! - t(500)!) / ((z(500)! - z(700)!) / 1000) : null;
   let fzl: number | null = null; if (s.t > 0) for (let i = 0; i < L.length - 1; i++) if (L[i].t > 0 && L[i + 1].t <= 0) { fzl = L[i].z + (L[i + 1].z - L[i].z) * L[i].t / (L[i].t - L[i + 1].t) - s.z; break; }

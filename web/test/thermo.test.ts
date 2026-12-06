@@ -23,3 +23,9 @@ test('cold stable sounding has no CAPE', () => {
   assert.equal(parcel(L, 1000, -5, -8).cape, 0); assert.equal(analyze(L).fzl, null);
 });
 test('missing wind and dewpoint do not throw', () => { const L = wk().map(l => ({ ...l, u: null, v: null, td: l.z > 5000 ? null : l.td })); const a = analyze(L); assert.equal(a.shr6, null); assert.ok(a.pw > 0); });
+import { srhFor, thetaE, theta, wetBulb, thetaW } from '../src/thermo.ts';
+test('SRH for a set storm motion matches the Bunkers SRH at the Bunkers motion', () => { const L = wk(), a = analyze(L); near(srhFor(L, a.rm!, 3000)!, a.srh3!, 1e-6); near(srhFor(L, a.rm!, 1000)!, a.srh1!, 1e-6); });
+test('wet-bulb lies between dewpoint and temperature; theta-E exceeds theta', () => {
+  const tw = wetBulb(30, 20, 1000); assert.ok(tw > 20 && tw < 30); near(wetBulb(15, 15, 900), 15, .05);
+  assert.ok(thetaE(30, 20, 1000) > theta(30, 1000) + 40); near(thetaW(20, 1000), 20, 1e-9); assert.ok(thetaW(-10, 600) > 10);
+});

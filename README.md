@@ -47,6 +47,14 @@ File > Cache can purge the gateway's cache. Anyone who can reach the gateway can
 - **VAD Wind Profile**: in each WSR-88D's radar menu. Time-height barbs coloured by RMS error; hover for values.
 - **NSHARP**: follows the main loop's frame time (Follow loop). Click the sounding, then Left/Right step it on its own.
   Hover the Skew-T for T, Td, RH, height and wind at that pressure. Untick Hodograph to hide it (remembered).
+  - **Interactive hodograph** (on by default): hover for the wind under the cursor and the nearest point of the trace
+    (height AGL, pressure, wind, storm-relative wind), marked on the Skew-T at that height; hovering the Skew-T marks
+    that level on the hodograph. Wheel or pinch zooms, drag pans, double-click (double tap) resets. Click (long press on
+    touch) to set the storm motion: the table adds 0-1 and 0-3 km SRH for it; click RM or LM to snap to them, or Reset
+    storm motion. Heights 1, 3, 6 and 9 km are marked on the trace.
+  - **More sample values** (off by default) adds what the background lines read at the cursor (θ, θw and saturation
+    mixing ratio) and, at that level, mixing ratio, wet-bulb, θ and θe, and the lifted (MU or ML) parcel's temperature
+    and its difference from the environment.
   **Chart...** sets the temperature range and the top and bottom pressure (height); the choice is kept, and
   **Default view** returns to -40 to 50°C, 1050 to 100 mb.
 - **Colour tables**: Options → Color Tables switches between Modern (default: smooth reflectivity, velocity and water
@@ -160,7 +168,7 @@ fetches those and caches them for a few minutes, so it needs outbound HTTPS to t
 | `web/src/proj.ts`, `geom.ts`, `gl.ts` | Projections, meshes and contours, WebGL |
 | `web/src/resources.ts`, `style.ts` | Products and their style rules |
 | `web/src/display.ts` | Map pane: panels, loop, time matching, legends, input |
-| `web/src/thermo.ts`, `sounding.ts` | Sounding analysis and NSHARP-style window |
+| `web/src/thermo.ts`, `sounding.ts`, `hodocalc.ts` | Sounding analysis, NSHARP-style window and hodograph helpers |
 | `web/src/upperair.ts`, `plotcalc.ts` | Upper air station plots; height coding and Skew-T view limits |
 | `server/xsect.py`, `web/src/xsect.ts`, `xscalc.ts` | Cross sections: sampling, pane and baselines, derived fields |
 | `server/rgb.py` | GOES multi-channel RGB composites (GeoColor, Airmass and others) |
