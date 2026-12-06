@@ -76,6 +76,9 @@ export const prefs = {
   /** What dragging a Skew-T or cross section does: pan (default) or draw a zoom box (marquee). */
   get dragBox() { return localStorage.getItem('zoomDrag') === 'box'; },
   set dragBox(v: boolean) { localStorage.setItem('zoomDrag', v ? 'box' : 'pan'); listeners.forEach(f => f()); },
+  /** Use the browser's location as the home view, with a marker on the map (off unless turned on). */
+  get geoHome() { return localStorage.getItem('geoHome') === '1'; },
+  set geoHome(v: boolean) { localStorage.setItem('geoHome', v ? '1' : '0'); listeners.forEach(f => f()); },
   /** Show the event tracking number (e.g. "Tornado Warning #23") in hazard samples and lists (off unless turned on). */
   get wwaNumber() { return localStorage.getItem('wwaNumber') === '1'; },
   set wwaNumber(v: boolean) { localStorage.setItem('wwaNumber', v ? '1' : '0'); listeners.forEach(f => f()); },

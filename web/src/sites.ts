@@ -2,7 +2,8 @@
 // (click for base reflectivity). They sit with the map overlays and draw in screen space.
 import type { Time } from './api.ts';
 import { Resource, type Scene } from './resources.ts';
-import type { XY } from './proj.ts';
+import { dest, distAz, type XY } from './proj.ts';
+import { ageText, locText, myLoc } from './geoloc.ts';
 
 export interface SiteLite { id: string; name: string; lon: number; lat: number }
 export type SiteKind = 'raob' | 'nexrad';
@@ -44,4 +45,21 @@ export class SiteLayer extends Resource {
     for (const st of this.sites) { const q = toPx(st.lon, st.lat), d = Math.hypot(q[0] - px[0], q[1] - px[1]); if (d < bd) { bd = d; best = st; } }
     return best;
   }
+}
+
+/** The device's location (Use my location as home): a dot with its accuracy ring. */
+export class LocationMark extends Resource {
+  kind = 'map' as const; name = 'My Location';
+  constructor() { super(); this.color = '#3b9dff'; this.entries = [{ ref: 0, fcst: 0, valid: 0 }]; }
+  async fetchTimes(): Promise<Time[]> { return [[0, 0]]; }
+  async load() { return 1; }
+  stale() { return false; }
+  legend() { const l = myLoc(); return l ? `My Location ${locText(l)}, ${ageText(l.t)}` : 'My Location (finding...)'; }
+  drawOverlay(s: Scene) {
+    const l = myLoc(); if (!l) return; const [x, y] = s.toPx(l.lon, l.lat); if (!Number.isFinite(x)) return;
+    const c = s.ctx, m = this.mag; c.save(); c.globalAlpha = this.alpha;
+    if (l.acc > 0) { const e = s.toPx(...dest(l.lon, l.lat, 90, l.acc)), r = Math.hypot(e[0] - x, e[1] - y); if (r > 7 * m && r < 4000) { c.beginPath(); c.arc(x, y, r, 0, 7); c.fillStyle = 'rgba(59,157,255,.15)'; c.fill(); c.strokeStyle = 'rgba(59,157,255,.6)'; c.lineWidth = 1; c.stroke(); } }
+    c.beginPath(); c.arc(x, y, 6 * m, 0, 7); c.fillStyle = this.color; c.fill(); c.lineWidth = 2.5; c.strokeStyle = '#fff'; c.stroke(); c.restore();
+  }
+  sample(_p: unknown, lon: number, lat: number) { const l = myLoc(); if (!l) return ''; const [d] = distAz(lon, lat, l.lon, l.lat); return d < Math.max(l.acc, 1500) ? `My location ${locText(l)}` : ''; }
 }

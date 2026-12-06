@@ -61,6 +61,13 @@ File > Cache can purge the gateway's cache. Anyone who can reach the gateway can
   vapor tables) and Classic AWIPS. Products whose table you picked by hand keep it. All tables stay in Image Properties.
 - **Home point**: Preferences → Home view can centre on the office or on any point (typed, picked on the map, or the
   current view) with its own width. Home and startup go there.
+- **My location as home** (off by default): Preferences → Location or View → Use My Location as Home. Home (the ⌂ Home
+  button, H, the scale list and startup) then centres on where the device is, from the browser's location service, at
+  the home point's width (520 km otherwise), and a My Location marker with its accuracy ring is drawn on every pane.
+  View → Refresh My Location (or the button in Preferences) asks again and moves there. The last fix is kept in the
+  browser so startup is instant, then refreshed quietly; turning the option off clears it. The browser asks for
+  permission the first time and only shares location with secure pages, so open WebCAVE over HTTPS (or on localhost);
+  a phone on `http://<lan-ip>:8765` gets a message saying so instead.
 - **Wind display**: each wind product's legend menu → Wind Display offers barbs, arrows or streamlines; Options → Wind
   Display sets what new wind products use. Procedures keep the choice.
 - **Cross section readout and units**: the hover readout stays on the point under the cursor and updates when the section

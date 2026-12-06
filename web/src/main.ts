@@ -9,7 +9,8 @@ import { openWarnGen } from './warngen.ts';
 import { CrossSection, RX_PRODS, XS_MODELS } from './xsect.ts';
 import { StormTracks, WIDTHS } from './storms.ts';
 import { compass, heading } from './stormcalc.ts';
-import { SITE_LAYERS, SiteLayer, type SiteKind, type SiteLite } from './sites.ts';
+import { LocationMark, SITE_LAYERS, SiteLayer, type SiteKind, type SiteLite } from './sites.ts';
+import { ageText, forgetLoc, locate, locText, myLoc } from './geoloc.ts';
 import { distAz } from './proj.ts';
 import { SPC_KINDS, SpcMd, SpcOutlook, WpcFronts } from './outlooks.ts';
 import { openVwp } from './vwp.ts';
@@ -40,11 +41,26 @@ interface HomePoint { name: string; lon: number; lat: number; km: number }
 interface Home extends Wfo { radar: string; raob: string; startup: boolean; outline: boolean; hazards: boolean; point?: HomePoint }
 let wfoList: Wfo[] = [], home: Home | null = (() => { try { return JSON.parse(localStorage.getItem('home') ?? 'null'); } catch { return null; } })();
 /** Home view: a custom point if one is set, otherwise the office's area. */
-const homeName = () => home ? home.point ? `Home (${home.point.name || 'point'})` : `WFO (${home.id})` : '';
-const homeScale = () => home && (home.point ? localScale(homeName(), home.point.lon, home.point.lat, home.point.km) : localScale(homeName(), home.lon, home.lat, home.km));
+const homeName = () => prefs.geoHome && myLoc() ? 'My location' : home ? home.point ? `Home (${home.point.name || 'point'})` : `WFO (${home.id})` : '';
+/** With Use my location as home on, the browser's location (at the home point's width, or 520 km). */
+const homeScale = () => { const l = prefs.geoHome ? myLoc() : null; return l ? localScale(homeName(), l.lon, l.lat, home?.point?.km ?? 520) : home && (home.point ? localScale(homeName(), home.point.lon, home.point.lat, home.point.km) : localScale(homeName(), home.lon, home.lat, home.km)); };
 const nearest = <T extends { lon: number; lat: number }>(l: T[], lon: number, lat: number) => [...l].sort((a, b) => distAz(lon, lat, a.lon, a.lat)[0] - distAz(lon, lat, b.lon, b.lat)[0]);
-function goHome() { const s = homeScale(); if (s) main.setScale(s); else preferences(); }
-function outlineHome() { for (const d of [main, ...sides]) { for (const r of d.res.filter(r => r instanceof HomeCwa)) d.remove(r); if (home?.outline) void d.add(new HomeCwa(home.id)); } }
+function goHome() { if (prefs.geoHome && !myLoc()) { void refreshLocation(true); return; } const s = homeScale(); if (s) main.setScale(s); else preferences(); }
+/** My Location marker on every pane while Use my location as home is on. */
+function markLocation() { for (const d of [main, ...sides]) { const have = d.res.find(r => r instanceof LocationMark); if (prefs.geoHome && !have) void d.add(new LocationMark()); else if (!prefs.geoHome && have) d.remove(have); else d.redraw(); } }
+let locating = false;
+/** Ask the browser for the location again; go moves the main pane to the new home view. */
+async function refreshLocation(go: boolean, quiet = false) {
+  if (locating) return; locating = true; if (!quiet) toast('Finding your location...');
+  try { const l = await locate(); markLocation(); ui(); if (go) goHome(); if (!quiet) toast(`My location: ${locText(l)}`); }
+  catch (e) { toast((e as Error).message); }
+  finally { locating = false; }
+}
+function setGeoHome(v: boolean) {
+  prefs.geoHome = v; if (!v) forgetLoc(); markLocation(); ui();
+  if (v) void refreshLocation(true); else toast('Home is back to your office or home point; the stored location was cleared');
+}
+function outlineHome() { for (const d of [main, ...sides]) { for (const r of d.res.filter(r => r instanceof HomeCwa)) d.remove(r); if (home?.outline) void d.add(new HomeCwa(home.id)); } markLocation(); }
 /** Display preferences that apply at once (no Save needed). */
 function generalPrefs() {
   const z = h('input', { type: 'checkbox', checked: prefs.plotZoom, onchange: () => { prefs.plotZoom = z.checked; } });
@@ -69,7 +85,13 @@ function generalPrefs() {
   const haz = h('div', { style: 'display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--line);padding-top:8px' }, h('b', {}, 'Watches, warnings and advisories'),
     h('label', { class: 'field', title: 'Adds the event tracking number to the sample readout and the warnings list, e.g. "OUN Tornado Warning #23 until ..."' }, wn, 'Show the watch / warning / advisory number in samples'),
     h('label', { class: 'field', title: 'With Sample on, double-click (double tap on touch screens) inside a hazard polygon to open its text product' }, wt, 'Double-click a hazard while sampling to open its text'));
-  return h('div', { style: 'display:flex;flex-direction:column;gap:10px' }, disp, haz, touchBox);
+  const gl = h('input', { type: 'checkbox', checked: prefs.geoHome, onchange: () => { setGeoHome(gl.checked); paintLoc(); } }), locInfo = h('span', { class: 'hint' });
+  const paintLoc = () => { const l = myLoc(); locInfo.textContent = !prefs.geoHome ? 'Off: Home uses your office or home point.' : l ? `Location ${locText(l)}, found ${ageText(l.t)}.` : 'Location not found yet.'; };
+  const locBox = h('div', { style: 'display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--line);padding-top:8px' }, h('b', {}, 'Location'),
+    h('label', { class: 'field', title: 'Home (the ⌂ Home button, H and the scale list) centres on where this device is, from the browser, with a My Location marker on the map. The browser asks for permission the first time; it needs HTTPS or localhost.' }, gl, 'Use my location (from this browser) as home'),
+    h('div', { class: 'btns' }, h('button', { onclick: () => void refreshLocation(true).then(paintLoc) }, 'Refresh my location'), locInfo));
+  paintLoc();
+  return h('div', { style: 'display:flex;flex-direction:column;gap:10px' }, disp, haz, locBox, touchBox);
 }
 async function preferences() {
   const { win: w } = win('prefs', 'Preferences', 480, 620); w.body.replaceChildren('Loading offices...', generalPrefs());
@@ -234,7 +256,7 @@ function menus(): [string, () => Item[]][] {
     ['File', () => [{ label: 'New Map (clear)', run: () => { main.clear(); main.setPanels(1); } }, { label: 'Clear All Panes', run: clearAll }, { label: 'Reload All Products', run: () => void reloadAll() }, null,
       { label: 'Procedures...', run: procedures }, { label: 'Restore Last Session', off: !localStorage.getItem('session'), run: () => void restoreSession() }, { label: 'Restore Last Session at Startup', on: () => localStorage.getItem('restoreAtStart') === '1', run: () => localStorage.setItem('restoreAtStart', localStorage.getItem('restoreAtStart') === '1' ? '0' : '1') }, null,
       { label: 'Cache...', run: () => void cacheDialog() }, { label: 'Reset CAVE...', run: resetAll }, null, { label: 'Export Image (PNG)', run: exportPng }]],
-    ['View', () => [{ label: 'Zoom In', run: () => main.zoom(.7), key: '+' }, { label: 'Zoom Out', run: () => main.zoom(1.4), key: '-' }, { label: 'Reset View', run: () => main.setScale(main.scale), key: 'R' }, null, { label: 'Panel Layout', sub: () => layoutItems(main) }, null, { label: 'Scales', sub: [...SCALES.map(scale), null, { label: home ? (home.point ? homeName() : `Home office (${home.id})`) : 'Set home office...', run: goHome, key: 'H' }, { label: `Local radar (${radar.toUpperCase()})`, run: () => goRadar(radar) }] }, null, { label: 'Mobile Layout', sub: () => ([['auto', 'Automatic'], ['on', 'On'], ['off', 'Off']] as [MobileMode, string][]).map(([v, l]) => ({ label: l, on: () => prefs.mobile === v, run: () => setMobile(v) })) }]],
+    ['View', () => [{ label: 'Zoom In', run: () => main.zoom(.7), key: '+' }, { label: 'Zoom Out', run: () => main.zoom(1.4), key: '-' }, { label: 'Reset View', run: () => main.setScale(main.scale), key: 'R' }, null, { label: 'Panel Layout', sub: () => layoutItems(main) }, null, { label: 'Scales', sub: [...SCALES.map(scale), null, { label: prefs.geoHome ? 'My location' : home ? (home.point ? homeName() : `Home office (${home.id})`) : 'Set home office...', run: goHome, key: 'H' }, { label: `Local radar (${radar.toUpperCase()})`, run: () => goRadar(radar) }] }, null, { label: 'Use My Location as Home', on: () => prefs.geoHome, run: () => setGeoHome(!prefs.geoHome) }, { label: 'Refresh My Location', off: !prefs.geoHome, run: () => void refreshLocation(true) }, null, { label: 'Mobile Layout', sub: () => ([['auto', 'Automatic'], ['on', 'On'], ['off', 'Off']] as [MobileMode, string][]).map(([v, l]) => ({ label: l, on: () => prefs.mobile === v, run: () => setMobile(v) })) }]],
     ['Options', () => [{ label: 'Sampling', on: () => main.sampling, run: () => { main.sampling = !main.sampling; main.redraw(); ui(); }, key: 'S' }, { label: 'Image Properties...', run: imageProps, key: 'Ctrl+I' }, { label: 'IR Cloud-Top Height in Sample', on: () => prefs.irCloudTop, run: () => { prefs.irCloudTop = !prefs.irCloudTop; for (const d of panes()) d.redraw(); toast(`Model cloud-top height in IR samples ${prefs.irCloudTop ? 'on' : 'off'}`); } }, { label: 'Hazard Number in Sample', on: () => prefs.wwaNumber, run: () => { prefs.wwaNumber = !prefs.wwaNumber; for (const d of panes()) d.redraw(); toast(`Watch / warning / advisory numbers in samples ${prefs.wwaNumber ? 'on' : 'off'}`); } }, { label: 'Double-click Hazard for Text', on: () => prefs.wwaDblText, run: () => { prefs.wwaDblText = !prefs.wwaDblText; toast(`Double-click a hazard while sampling to open its text: ${prefs.wwaDblText ? 'on' : 'off'}`); } }, { label: 'Zoom in Skew-T / Cross Section', on: () => prefs.plotZoom, run: () => { prefs.plotZoom = !prefs.plotZoom; toast(`Skew-T and cross section zoom ${prefs.plotZoom ? 'on' : 'off'}`); } }, { label: 'Wind Display (new products)', sub: () => WIND_STYLES.map(([v, l]) => ({ label: l, on: () => windDefault === v, run: () => { setWindDefault(v); toast(`New wind products load as ${l.toLowerCase()}; change one with its legend menu`); } })) }, { label: 'Warning Fill (new products)', sub: () => WARN_FILLS.map(([v, l]) => ({ label: l, on: () => warnFillDefault === v, run: () => { setWarnFillDefault(v); for (const d of [main, ...sides]) { for (const r of d.res) if (r instanceof Warnings) r.fill = v; d.redraw(); } } })) }, { label: 'Color Tables', sub: () => ([['modern', 'Modern (default)'], ['classic', 'Classic AWIPS']] as [CmapSet, string][]).map(([v, l]) => ({ label: l, on: () => cmapSet === v, run: () => useCmapSet(v) })) }, { label: 'Loop Properties...', run: loopProps, key: 'Ctrl+L' }, null, { label: 'Time Match Basis', sub: () => basisMenu(main) }, { label: 'Lazy Time Matching', on: () => main.lazy, run: () => { main.lazy = !main.lazy; main.redraw(); ui(); } }, { label: 'Load Mode', sub: LOAD_MODES.map(m => ({ label: m, on: () => main.mode === m, run: () => { void main.setMode(m); ui(); } })) }, { label: 'Refresh data now', run: () => void main.refreshAll(), key: 'F' }]],
     ['Tools', () => [{ label: 'WarnGen (practice)', run: () => openWarnGen(main, home?.id) }, { label: 'Cross Section', on: () => !!xs, run: () => crossSection(), key: 'X' }, { label: 'NSHARP Soundings', run: () => nsharp() }, { label: 'Volume Browser', run: volumeBrowser }, { label: 'Warnings List...', run: () => void warnList() }, { label: 'Range Rings at center', run: () => { const [a, b] = main.llAt(main.el.clientWidth / 2, main.el.clientHeight / 2); void main.add(new RangeRings(a, b)); } }]],
     ['Models', () => [{ label: 'Volume Browser...', run: volumeBrowser }, null, ...MODELS.filter(m => models.includes(m[0])).map(([id, l]) => ({ label: l, sub: () => modelMenu(id) }))]],
@@ -255,7 +277,7 @@ function buildBars() {
 // ------------------------------------------------------------ toolbar and status
 const xbtn = h('button', { title: 'Cross section (X)', onclick: () => crossSection() }, 'Cross Section'), fl = h('span', { class: 'frame' }), play = h('button', { title: 'Loop (Page Up)', onclick: () => { main.looping = !main.looping; ui(); } }), samp = h('button', { onclick: () => { main.sampling = !main.sampling; main.redraw(); ui(); } }, 'Sample'), scaleSel = h('select', { title: 'Scale', 'aria-label': 'Scale' }), modeSel = select(LOAD_MODES, 'Valid time seq', v => { void main.setMode(v as LoadMode); }), frameSel = select(['1', '4', '8', '12', '16', '24', '32', '48', '64'], '12', v => void main.setFrames(+v));
 modeSel.title = 'Load mode for new products'; frameSel.title = 'Number of frames';
-scaleSel.onchange = () => { const s = SCALES.find(x => x.name === scaleSel.value); if (s) main.setScale(s); else if (home && scaleSel.value === homeName()) goHome(); else goRadar(radar); };
+scaleSel.onchange = () => { const s = SCALES.find(x => x.name === scaleSel.value); if (s) main.setScale(s); else if (homeScale() && scaleSel.value === homeName()) goHome(); else goRadar(radar); };
 const lay = (n: number, cols: number) => { const g = h('span', { class: 'lay' }); g.style.gridTemplateColumns = `repeat(${cols},1fr)`; for (let i = 0; i < n; i++) g.append(h('i')); return g; };
 const pbtn = LAYOUTS.map(([n, cols, l]) => h('button', { title: `${l} layout`, 'aria-label': `${l} layout`, onclick: () => { main.setPanels(n); ui(); } }, lay(n, cols)));
 /** Compact layout (phones, and windows under 600 px wide or 500 px tall): frame stepping and Sample stay on one row; the rest folds under ⋯. */
@@ -281,7 +303,7 @@ function drawUi() {
   samp.title = fixed ? 'Sample at the centre crosshair: pan and zoom to move the map under it (S)' : 'Sampling (S)';
   play.textContent = compact ? (main.looping ? '⏸' : '⟳') : main.looping ? '⏸ Stop' : '⟳ Loop'; play.classList.toggle('on', main.looping); samp.classList.toggle('on', main.sampling); pbtn.forEach((b, i) => b.classList.toggle('on', main.panels === LAYOUTS[i][0]));
   const f = main.frames[main.idx]; fl.textContent = f ? compact ? `${main.idx + 1}/${main.frames.length} ${new Date(f.valid).toISOString().slice(11, 16).replace(':', '')}Z` : `${main.idx + 1}/${main.frames.length}  ${zlabel(f.valid)}` : compact ? 'No data' : 'No products loaded';
-  xbtn.classList.toggle('on', !!xs); xs?.follow(); soundingFollow(f?.valid); const names = [...SCALES.map(s => s.name), ...(home ? [homeName()] : []), `Radar (${radar.toUpperCase()})`]; if (![...SCALES.map(s => s.name), ''].includes(main.scale.name) && !names.includes(main.scale.name)) names.push(main.scale.name); if ([...scaleSel.options].map(o => o.value).join() !== names.join()) scaleSel.replaceChildren(...names.map(n => h('option', { value: n }, n))); scaleSel.value = main.scale.name; modeSel.value = main.mode; frameSel.value = String(main.nFrames);
+  xbtn.classList.toggle('on', !!xs); xs?.follow(); soundingFollow(f?.valid); const names = [...SCALES.map(s => s.name), ...(homeScale() ? [homeName()] : []), `Radar (${radar.toUpperCase()})`]; if (![...SCALES.map(s => s.name), ''].includes(main.scale.name) && !names.includes(main.scale.name)) names.push(main.scale.name); if ([...scaleSel.options].map(o => o.value).join() !== names.join()) scaleSel.replaceChildren(...names.map(n => h('option', { value: n }, n))); scaleSel.value = main.scale.name; modeSel.value = main.mode; frameSel.value = String(main.nFrames);
   const [a, b] = main.progress(); sLoad.textContent = b && a < b ? `Loading ${a}/${b} frames` : net.busy ? `Loading (${net.busy})` : 'Load log'; sLoad.classList.toggle('idle', !(b && a < b) && !net.busy); activityTick();
 }
 setInterval(() => { const d = new Date(); sClock.textContent = `${d.toISOString().slice(11, 19)}Z ${zlabel(+d).slice(-9)}`; ui(); }, 1000);
@@ -422,6 +444,7 @@ async function apply(d: Display, p: Pane) {
   });
   if (p.basis !== undefined && p.basis >= 0 && rs[p.basis]) d.timeBase = rs[p.basis].r;
   if (home?.outline) void d.add(new HomeCwa(home.id));
+  if (prefs.geoHome) void d.add(new LocationMark());
   d.redraw(); await Promise.all(rs.map(x => x.a)); d.rebuild(true);
 }
 async function runProc(p: Proc) {
@@ -478,7 +501,7 @@ function resetAll() {
   clearAll(); clearMemo(); work.classList.remove('nosides');
   for (const d of panes()) {
     for (const r of [...d.res]) d.remove(r); d.mode = 'Valid time seq'; d.nFrames = 12; d.lazy = false; d.legendMode = 'products'; d.sampling = false; d.fwd = 5;
-    d.setScale(d === main && home ? homeScale()! : SCALES[2]); void addTo(d, { t: 'map', table: 'world' }); void addTo(d, { t: 'map', table: 'states' });
+    d.setScale(d === main ? homeScale() ?? SCALES[2] : SCALES[2]); void addTo(d, { t: 'map', table: 'world' }); void addTo(d, { t: 'map', table: 'states' });
   }
   outlineHome(); buildBars(); ui(); toast('CAVE reset');
 }
@@ -541,6 +564,8 @@ async function start() {
   await loadColormaps(); main = new Display('main'); wire(main); mainSlot.append(main.el);
   for (let i = 0; i < 4; i++) { const d = new Display(`side${i}`); d.interactive = false; d.legendMode = 'products'; wire(d); const s = h('div', { class: 'slot side', title: 'Click to swap into the main pane' }); s.append(d.el); s.onclick = () => { const cur = sides[i]; swap(cur); }; sideEl.append(s); sides.push(d); }
   if (home) { radar = home.radar; if (home.startup) main.setScale(homeScale()!); }
+  // My location: start from the stored fix, then refresh it quietly (moving there only if there was none).
+  if (prefs.geoHome) { const had = !!myLoc(); if (had && (home?.startup ?? true)) main.setScale(homeScale()!); void refreshLocation(!had, had); }
   buildBars(); drawUi();
   const ok = await ping(); setInterval(() => void ping(), 30000); if (!ok) toast('EDEX or the gateway is not reachable. Products will not load until it is.');
   for (const d of [main, ...sides]) { void d.add(make({ t: 'map', table: 'world' })); void d.add(make({ t: 'map', table: 'states' })); }
