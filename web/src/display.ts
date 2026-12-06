@@ -2,6 +2,7 @@ import { GL, type View } from './gl.ts';
 import { lcc, polar, azimuthal, mercator, type Proj, type XY } from './proj.ts';
 import { Resource, RadarRes, zlabel, type Entry, type LoadMode, type Scene } from './resources.ts';
 import { COLORS, cmapBytes } from './style.ts';
+import { vcpDetail, vcpLabel } from './linestyle.ts';
 import { Pinch, Taps } from './gesture.ts';
 import { prefs } from './ui.ts';
 
@@ -40,6 +41,8 @@ export class Display {
   tools: Tool[] = []; private active: Tool | null = null;
   onLegendMenu: (r: Resource, x: number, y: number) => void = () => { }; onMapMenu: (x: number, y: number, panel: number, ll: XY) => void = () => { }; interactive = true;
   onPoint: ((lon: number, lat: number, px: XY) => void) | null = null;
+  /** Double-click / double tap on the map; return true when it was handled (e.g. opened a hazard's text). */
+  onDouble: ((lon: number, lat: number) => boolean) | null = null;
   constructor(public name: string) {
     this.el.className = 'display'; this.leg.className = 'legends'; this.bar.className = 'cbars'; this.ov.className = 'overlay';
     this.el.append(this.cv, this.ov, this.bar, this.leg); this.gl = new GL(this.cv);
@@ -175,6 +178,8 @@ export class Display {
   fixedSample = false;
   get centreSampling() { return this.fixedSample && this.sampling; }
   /** Where the sample readout is taken: the fixed centre, a pinned point or the mouse. */
+  /** Hand a double-click to onDouble: at the centre crosshair when that is what is sampling, else where it happened. */
+  private dblAt(p: XY) { const q = this.centreSampling ? this.cursorAt()! : p, ll = this.llAt(...q); return Number.isFinite(ll[0]) && !!this.onDouble?.(ll[0], ll[1]); }
   private cursorAt(): XY | null { if (!this.centreSampling) return this.mouse; const r = this.rects()[0]; return [r.x + r.w / 2, r.y + r.h / 2]; }
   private drawCursor(c: CanvasRenderingContext2D, r: { x: number; y: number; w: number; h: number }, pi: number, list: { q: Resource; p: any; e?: Entry }[], s: Scene, m: XY) {
     const rs = this.rects(), mp = this.panelAt(...m), ox = m[0] - rs[mp].x + r.x, oy = m[1] - rs[mp].y + r.y, fixed = this.centreSampling;
@@ -217,7 +222,7 @@ export class Display {
     }));
     this.bar.replaceChildren(...rects.flatMap((r, pi) => this.colorbar(r, pi) ?? []));
   }
-  private colorbar(r: { x: number; y: number; w: number }, pi: number): HTMLElement | null {
+  private colorbar(r: { x: number; y: number; w: number }, pi: number): HTMLElement | HTMLElement[] | null {
     const img = [...this.res].reverse().find(q => q.kind === 'image' && q.visible && q.style && (q.panel < 0 || q.panel === pi)); if (!img?.style || !this.interactive) return null;
     const st = img.style, W = Math.min(r.w - 20, 520), cm = cmapBytes(st.cmap), c = document.createElement('canvas'); c.className = 'cbar'; c.width = W * 2; c.height = 48; c.style.width = W + 'px';
     if (img.barCats) { // categories: each class's shades in its own segment, named
@@ -230,7 +235,11 @@ export class Display {
     const g = c.getContext('2d')!; g.scale(2, 1); for (let x = 0; x < W; x++) { const i = Math.floor(x / W * 256) * 4; g.fillStyle = `rgba(${cm[i]},${cm[i + 1]},${cm[i + 2]},${cm[i + 3] / 255})`; g.fillRect(x, 0, 1.2, 48); }
     g.setTransform(2, 0, 0, 2, 0, 0); g.font = '600 10px system-ui'; g.textAlign = 'center'; g.textBaseline = 'middle'; const n = Math.max(3, Math.floor(W / 65));
     for (let i = 0; i < n; i++) { const f = (i + .5) / n, v = st.min + f * (st.max - st.min), t = Math.abs(st.max - st.min) > 20 ? v.toFixed(0) : v.toFixed(Math.max(1, st.dec)); g.lineWidth = 3; g.strokeStyle = '#000'; g.strokeText(t, f * W, 12); g.fillStyle = '#fff'; g.fillText(t, f * W, 12); }
-    c.style.left = r.x + 8 + 'px'; c.style.top = r.y + 6 + 'px'; return c;
+    c.style.left = r.x + 8 + 'px'; c.style.top = r.y + 6 + 'px';
+    // Radar: the volume coverage pattern (and clear air / precip mode) beside the bar.
+    const v = img instanceof RadarRes ? img.vcp(this.entryFor(img)) : undefined, vl = vcpLabel(v);
+    if (vl) { const b = document.createElement('div'); b.className = 'vcpbadge'; b.textContent = vl; b.title = vcpDetail(v); b.style.top = r.y + 6 + 'px'; if (W + 150 < r.w) b.style.left = r.x + 14 + W + 'px'; else { b.style.left = r.x + 8 + 'px'; b.style.top = r.y + 32 + 'px'; } return [c, b]; }
+    return c;
   }
   // ------------------------------------------------------------ input
   /** Touch: holding a legend opens its product menu (iOS has no long-press context menu); the tap that follows is not a show/hide. */
@@ -254,12 +263,14 @@ export class Display {
       double: () => prefs.dblTap !== 'off',
       onTap: p => { if (this.pin) { this.pin = this.mouse = p; this.onHover(this.llAt(...p)); this.redraw(); return; } const ll = this.llAt(...p); if (this.onPoint && Number.isFinite(ll[0])) this.onPoint(ll[0], ll[1], p); },
       onDouble: p => {
+        if (this.dblAt(p)) return;
         if (prefs.dblTap === 'zoom') { this.zoom(.5, p); return; }
         this.pin = this.pin ? null : p; this.mouse = this.pin; this.onHover(this.pin && this.llAt(...this.pin)); this.redraw(); this.onChange();
       },
       onLong: p => { drag = null; const b = this.ov.getBoundingClientRect(); if (navigator.vibrate) navigator.vibrate(15); this.onMapMenu(b.left + p[0], b.top + p[1], this.panelAt(...p), this.llAt(...p)); },
     });
     this.ov.addEventListener('contextmenu', e => e.preventDefault());
+    this.ov.addEventListener('dblclick', e => { if (this.interactive && !this.active) this.dblAt(pos(e)); });
     this.ov.addEventListener('pointerdown', e => {
       if (!this.interactive) return; const p = pos(e); try { this.ov.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ } (document.activeElement as HTMLElement)?.blur?.();
       if (touch(e)) {

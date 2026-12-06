@@ -6,7 +6,7 @@ button,select,input,textarea{font:inherit;color:inherit}:focus-visible{outline:2
 .mb{background:none;border:0;padding:5px 10px}.mb:hover,.mb.open{background:var(--hl);color:#fff}
 .menu{position:fixed;z-index:9000;min-width:170px;max-height:calc(100vh - 16px);overflow:auto;background:var(--bg);border:1px solid var(--line);box-shadow:0 8px 24px #000a;padding:4px 0}
 .menu hr{border:0;border-top:1px solid var(--line);margin:4px 0}.mi{display:flex;width:100%;gap:6px;background:none;border:0;text-align:left;padding:4px 10px 4px 6px;white-space:nowrap}
-.mi:hover:not(:disabled),.mi:focus-visible{background:var(--hl);color:#fff}.mi:disabled{color:#73777d}.chk{width:14px;text-align:center}.ml{flex:1}.mk{color:var(--dim);padding-left:22px;font-size:12px}
+.mi:hover:not(:disabled),.mi:focus-visible{background:var(--hl);color:#fff}.mi:disabled{color:#73777d}.chk{width:14px;text-align:center}.ml{flex:1;display:flex;align-items:center;justify-content:space-between;gap:12px}.ml svg{flex:none}.mk{color:var(--dim);padding-left:22px;font-size:12px}
 .toolbar{display:flex;align-items:center;flex-wrap:wrap;gap:4px;background:var(--bg);border-bottom:1px solid var(--line);padding:3px 6px}
 .toolbar button,.toolbar select,.btns button,.sndctl button,.sndctl select,.wbody select,.wbody input[type=text],.wbody input[type=number]{background:var(--bg3);border:1px solid var(--line);border-radius:3px;padding:3px 8px;min-height:26px}
 .toolbar button:hover,.btns button:hover,.sndctl button:hover{background:#4b5057}.toolbar button.on{background:var(--hl);border-color:#5b8cf0}.toolbar .sep{width:1px;height:20px;background:var(--line);margin:0 4px}
@@ -58,3 +58,4 @@ button,select,input,textarea{font:inherit;color:inherit}:focus-visible{outline:2
 .compact .status{gap:8px;padding:2px 6px}.compact .status .grow{display:none}
 .compact .status .host{display:none}.compact .toolbar button[title^="Loop"]{font-size:16px;line-height:1}
 .compact .toolbar.expanded .frame{flex:none;padding:0 4px}
+.vcpbadge{position:absolute;height:24px;line-height:22px;padding:0 7px;border:1px solid #000;background:rgba(0,0,0,.7);color:#fff;font:600 11px "JetBrains Mono",Menlo,monospace;white-space:nowrap;pointer-events:auto;cursor:default}.display.dense .vcpbadge{display:none}

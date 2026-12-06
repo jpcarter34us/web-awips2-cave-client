@@ -1,5 +1,6 @@
 import { cloudTopText } from './cloudtop.ts';
 import { prefs } from './ui.ts';
+import { linePattern, vcpLabel, type LineStyle } from './linestyle.ts';
 import { bin, cachedJson, json, grid, radar, q, type Geo, type Time, type Grid, type Radar, type Ob, type Warn, type Feature } from './api.ts';
 import { GL, type View, type Mesh, type Lines } from './gl.ts';
 import * as geom from './geom.ts';
@@ -45,6 +46,12 @@ export abstract class Resource {
   abstract name: string;
   protected data = new Map<string, { v?: any; err?: string }>();
   style?: Required<Style>; userStyle = false;
+  /** Line pattern (legend menu > Line Style); 'default' keeps the product's own. */
+  lineStyle: LineStyle = 'default';
+  /** This resource's dash pattern in device px; fallback is its own pattern for 'default'. */
+  dash(dpr: number, fallback: number[] = []) { return linePattern(this.lineStyle, this.width, dpr, fallback); }
+  /** Apply the line pattern to a 2D canvas (css px). */
+  canvasDash(c: CanvasRenderingContext2D, fallback: number[] = []) { c.setLineDash(this.dash(1, fallback)); }
   /** Show this product's sample readout on hover even when sampling is off. */
   hoverSample = false;
   /** Keep the product's own colour instead of the next free one. */
@@ -190,7 +197,9 @@ export class GridContour extends Resource {
       const mk = (neg: boolean) => s.gl.lines(geom.segs(d.lines.filter(c => (c.level < 0) === neg).map(c => c.pts), 2, f));
       this.gls.set(k, L = { pos: mk(false), neg: mk(true), step: d.step });
     }
-    s.gl.drawLines(s.view, L.pos, this.color, this.width * s.dpr, 0, this.alpha); s.gl.drawLines(s.view, L.neg, this.color, this.width * s.dpr, 6 * s.dpr, this.alpha);
+    // Negative values dashed unless a line style is chosen, which then applies to every contour.
+    const pos = this.dash(s.dpr), neg = this.lineStyle === 'default' ? [6 * s.dpr, 6 * s.dpr] : pos;
+    s.gl.drawLines(s.view, L.pos, this.color, this.width * s.dpr, pos, this.alpha); s.gl.drawLines(s.view, L.neg, this.color, this.width * s.dpr, neg, this.alpha);
   }
   drawOverlay(s: Scene, d: ContourData) {
     const c = s.ctx; c.font = `${11 * this.mag}px "JetBrains Mono", Menlo, monospace`; c.textAlign = 'center'; c.textBaseline = 'middle';
@@ -278,7 +287,7 @@ export class GridBarbs extends Resource {
     }) };
     const c = s.ctx, m = this.mag; c.strokeStyle = c.fillStyle = this.color; c.lineWidth = this.width; c.lineJoin = 'round';
     for (const p of this.sl.paths) {
-      c.beginPath(); p.forEach(([x, y], i) => i ? c.lineTo(s.x0 + x, s.y0 + y) : c.moveTo(s.x0 + x, s.y0 + y)); c.stroke();
+      this.canvasDash(c); c.beginPath(); p.forEach(([x, y], i) => i ? c.lineTo(s.x0 + x, s.y0 + y) : c.moveTo(s.x0 + x, s.y0 + y)); c.stroke(); c.setLineDash([]);
       const i = Math.floor(p.length / 2), [ax, ay] = p[i - 1], [bx, by] = p[i + 1] ?? p[i], L = Math.hypot(bx - ax, by - ay); if (!L) continue;
       const ux = (bx - ax) / L, uy = (by - ay) / L, hx = s.x0 + p[i][0], hy = s.y0 + p[i][1], hd = 6 * m;
       c.beginPath(); c.moveTo(hx + ux * hd * .6, hy + uy * hd * .6); c.lineTo(hx - ux * hd - uy * hd * .55, hy - uy * hd + ux * hd * .55); c.lineTo(hx - ux * hd + uy * hd * .55, hy - uy * hd - ux * hd * .55); c.closePath(); c.fill();
@@ -377,7 +386,13 @@ export class RadarRes extends ImageResource {
     if (!r.h.lut && s.lev < r.h.first) return ''; const v = this.val(r, s.lev); if (v === null) return '';
     return `${v.toFixed(r.h.code === 161 ? 3 : 1)} ${r.h.unit}${where}`;
   }
-  legend(e?: Entry) { const r = this.payload(e) as Radar | undefined; return `${this.name}${r?.h.unit ? ` (${r.h.unit})` : ''}${r ? ` VCP${r.h.vcp}` : ''}${e ? this.timeLabel(e) : ''}`; }
+  /** VCP of the frame shown, or of the newest loaded frame while it loads. */
+  vcp(e?: Entry): number | undefined {
+    const r = this.payload(e) as Radar | undefined; if (r) return r.h.vcp;
+    for (const x of [...this.entries].reverse()) { const p = this.payload(x) as Radar | undefined; if (p) return p.h.vcp; }
+    return undefined;
+  }
+  legend(e?: Entry) { const r = this.payload(e) as Radar | undefined, v = vcpLabel(this.vcp(e)); return `${this.name}${r?.h.unit ? ` (${r.h.unit})` : ''}${v ? ` ${v}` : ''}${e ? this.timeLabel(e) : ''}`; }
 }
 const COVER: Record<string, number> = { CLR: 0, SKC: 0, NCD: 0, NSC: 0, CAVOK: 0, FEW: 2, SCT: 4, BKN: 6, OVC: 8, VV: 9 };
 export function parseMetar(raw: string) {
@@ -419,6 +434,14 @@ export class Metar extends Resource {
   }
   stale() { return false; }
 }
+/** Issuing office from the VTEC string ("KOUN" -> "OUN", SPC's "KWNS" -> "SPC"); the record's own id otherwise. */
+export function wwaOffice(w: Warn) { const m = /\/[OTEX]\.[A-Z]{3}\.([A-Z]{4})\./.exec(w.vtec)?.[1]; return !m ? w.office : m === 'KWNS' ? 'SPC' : m.slice(1); }
+/** Event tracking number without leading zeros ("0023" -> "23"). */
+export const etnText = (w: Warn) => String(Number(w.etn) || w.etn);
+/** "Tornado Warning", or "Tornado Warning #23" when the WWA number preference is on (or num is set). */
+export function wwaName(w: Warn, num = prefs.wwaNumber) { return `${(PHEN[w.phensig] ?? [w.phensig])[0]}${num && w.etn ? ` #${etnText(w)}` : ''}`; }
+/** Which hazard to open first where several overlap: warnings (most dangerous first), then watches, then the rest. */
+export function wwaRank(w: Warn) { const i = ['TO.W', 'EW.W', 'SV.W', 'FF.W', 'MA.W', 'SQ.W'].indexOf(w.phensig); return i < 0 ? (w.phensig.endsWith('W') ? 20 : w.phensig.endsWith('A') ? 30 : 40) : i; }
 export const WARN_FILLS: [number, string][] = [[0, 'None (outline only)'], [.12, 'Light'], [.25, 'Medium'], [.45, 'Heavy']];
 export let warnFillDefault = +(localStorage.getItem('warnFill') ?? .12);
 export function setWarnFillDefault(v: number) { warnFillDefault = v; localStorage.setItem('warnFill', String(v)); }
@@ -441,7 +464,7 @@ export class Warnings extends Resource {
     for (const [ps, rings] of by) {
       const k = `${ps}${rings.length}${rings[0][0]}${this.entries[0]?.ref}${s.proj.key}`; let l = this.L.get(k);
       if (!l) this.L.set(k, l = s.gl.lines(geom.segs(rings, 2, s.proj.fwd)));
-      s.gl.drawLines(s.view, l, (PHEN[ps] ?? ['', '#cccccc'])[1], this.width * s.dpr, 0, this.alpha);
+      s.gl.drawLines(s.view, l, (PHEN[ps] ?? ['', '#cccccc'])[1], this.width * s.dpr, this.dash(s.dpr), this.alpha);
     }
     if (this.L.size > 300) this.reproject(s.gl);
   }
@@ -457,7 +480,13 @@ export class Warnings extends Resource {
     c.restore();
   }
   at(ws: Warn[] | undefined, lon: number, lat: number) { return (ws ?? []).filter(w => w.rings.some(r => geom.pip(lon, lat, r))); }
-  sample(ws: Warn[], lon: number, lat: number) { return this.at(ws, lon, lat).slice(0, 4).map(w => `${w.office} ${(PHEN[w.phensig] ?? [w.phensig])[0]} until ${zlabel(w.end).slice(4, 10)}`).join('; '); }
+  /** The hazard to open at a point (shown at time valid): highest rank, then the smallest area; and how many are there. */
+  pick(lon: number, lat: number, valid: number): { w: Warn; n: number } | null {
+    const ws = this.at(this.last, lon, lat).filter(w => !(w.start > valid && this.filter === 'short')); if (!ws.length) return null;
+    const a = (w: Warn) => w.rings.reduce((t, r) => t + Math.abs(geom.area(r)), 0);
+    return { w: [...ws].sort((x, y) => wwaRank(x) - wwaRank(y) || a(x) - a(y))[0], n: ws.length };
+  }
+  sample(ws: Warn[], lon: number, lat: number) { return this.at(ws, lon, lat).slice(0, 4).map(w => `${wwaOffice(w)} ${wwaName(w)} until ${zlabel(w.end).slice(4, 10)}`).join('; '); }
   reproject(gl: GL) { this.L.forEach(lines => gl.free({ lines })); this.L.clear(); }
   legend() { return this.name + (this.last ? ` (${this.last.length}${this.complete ? '' : ', loading'})` : ''); }
 }
@@ -473,7 +502,7 @@ export class MapRes extends Resource {
   drawGL(s: Scene, f: Feature[]) {
     if (this.table === 'city') return;
     if (!this.L || this.pk !== s.proj.key) { if (this.L) s.gl.free({ lines: this.L }); this.L = s.gl.lines(geom.segs(f.flatMap(x => x.r.map(r => r.flat())), 2, s.proj.fwd)); this.pk = s.proj.key; }
-    s.gl.drawLines(s.view, this.L, this.color, this.width * s.dpr, 0, this.alpha);
+    s.gl.drawLines(s.view, this.L, this.color, this.width * s.dpr, this.dash(s.dpr), this.alpha);
   }
   drawOverlay(s: Scene, f: Feature[]) {
     if (this.table !== 'city') return; const c = s.ctx, pts: XY[] = []; c.fillStyle = this.color; c.font = `${11 * this.mag}px system-ui`; c.textAlign = 'left'; c.textBaseline = 'middle';
@@ -502,7 +531,7 @@ export class RangeRings extends Resource {
       const l: number[][] = []; for (const nm of [60, 124]) { const r: number[] = []; for (let a = 0; a <= 360; a += 3) { const [x, y] = destLL(this.lon, this.lat, a, nm * 1852); r.push(x, y); } l.push(r); }
       this.L = s.gl.lines(geom.segs(l, 2, s.proj.fwd)); this.pk = k;
     }
-    s.gl.drawLines(s.view, this.L, this.color, this.width * s.dpr, 5 * s.dpr);
+    s.gl.drawLines(s.view, this.L, this.color, this.width * s.dpr, this.dash(s.dpr, [5 * s.dpr, 5 * s.dpr]), this.alpha);
   }
 }
 import { dest as destLL } from './proj.ts';

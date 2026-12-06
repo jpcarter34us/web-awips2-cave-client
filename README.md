@@ -121,6 +121,18 @@ File > Cache can purge the gateway's cache. Anyone who can reach the gateway can
   radar menu has a six-panel Z/V/ZDR/CC/KDP/HC preset.
 - **Warning fill**: a warnings product's legend menu → Polygon Fill (none, light, medium, heavy); Options → Warning Fill
   sets the default. Larger areas are filled first, so a warning inside a watch keeps its colour.
+- **Line style**: the legend menu of any line product (contours, streamlines, map outlines, range rings, hazard
+  polygons, SPC outlooks and MDs) → Line Style: Default, Solid, Dashed, Long Dashed, Dotted, Dash Dot, Dash Dot Dot or
+  Long Dash Dot, each with a sample. Default keeps the product's own (contours dash negative values); patterns grow with
+  Line Width. Procedures save the style and width.
+- **Hazard numbers and text**: Preferences → Watches, warnings and advisories (or the Options menu).
+  - "Show the watch / warning / advisory number in samples" (off by default) adds the event number, e.g.
+    "TSA Severe Thunderstorm Warning #414", to samples and the warnings list. SPC watches show as SPC.
+  - "Double-click a hazard while sampling to open its text" (on by default): with Sample on, double-click (double tap on
+    touch, or anywhere in centre-crosshair mode) inside a polygon to open its text product. Where several overlap it opens
+    the most urgent (warnings, then watches, then advisories; the smallest area first) and says how many there are.
+- **Radar VCP**: radar legends show the volume coverage pattern and mode (e.g. "VCP212 Precip", "VCP35 Clear Air"), and a
+  badge beside the colour bar repeats it; hover the badge for the pattern's description.
 - **Site layers**: Maps → RAOB Sites and WSR-88D Sites. Click a RAOB ring for its sounding, or a radar diamond for its
   0.5° base reflectivity (centred in a single panel, or loaded into the clicked panel of a multi-panel layout). Where a
   RAOB shares a radar's site, a small menu asks which.

@@ -28,7 +28,7 @@ export class SpcOutlook extends Overlay {
     for (const f of o.features) {
       this.ringPath(s, f.rings);
       if (f.label === 'SIGN') { c.setLineDash([6, 4]); c.strokeStyle = '#000'; c.lineWidth = this.width + 1; c.stroke(); c.strokeStyle = '#fff'; c.lineWidth = this.width * .6; c.stroke(); c.setLineDash([]); continue; }
-      c.globalAlpha = .28 * this.alpha; c.fillStyle = f.fill; c.fill('evenodd'); c.globalAlpha = this.alpha; c.strokeStyle = f.stroke; c.lineWidth = this.width; c.stroke(); c.globalAlpha = 1;
+      c.globalAlpha = .28 * this.alpha; c.fillStyle = f.fill; c.fill('evenodd'); c.globalAlpha = this.alpha; c.strokeStyle = f.stroke; c.lineWidth = this.width; this.canvasDash(c); c.stroke(); c.setLineDash([]); c.globalAlpha = 1;
     }
   }
   sample(o: Outlook, lon: number, lat: number) {
@@ -47,7 +47,7 @@ export class SpcMd extends Overlay {
   drawOverlay(s: Scene, ms: Md[]) {
     const c = s.ctx; c.font = `600 ${12 * this.mag}px system-ui`; c.textAlign = 'left'; c.textBaseline = 'bottom';
     for (const m of ms) {
-      this.ringPath(s, m.rings); c.strokeStyle = this.color; c.lineWidth = this.width; c.globalAlpha = this.alpha; c.stroke();
+      this.ringPath(s, m.rings); c.strokeStyle = this.color; c.lineWidth = this.width; c.globalAlpha = this.alpha; this.canvasDash(c); c.stroke(); c.setLineDash([]);
       const top = m.rings[0].reduce((a, b) => b[1] > a[1] ? b : a), [x, y] = s.toPx(top[0], top[1]);
       c.lineWidth = 3; c.strokeStyle = '#000'; c.strokeText(m.name, x + 4, y - 3); c.fillStyle = this.color; c.fillText(m.name, x + 4, y - 3); c.globalAlpha = 1;
     }

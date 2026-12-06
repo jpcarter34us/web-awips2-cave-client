@@ -34,8 +34,9 @@ void main(){
   vec2 P=(end?B+D*.4:A-D*.4)+N*e*hw; edge=e*hw; dist=d*s.x*vp.x*.5+(end?L:0.);
   gl_Position=vec4(P/(vp*.5),0.,1.); }`;
 const LINE_FS = `#version 300 es
-precision highp float; in float edge; in float dist; uniform vec4 col; uniform float w, dash; out vec4 o;
-void main(){ if(dash>0.&&mod(dist,dash*2.)>dash) discard;
+precision highp float; in float edge; in float dist; uniform vec4 col; uniform float w, per; uniform float pat[8]; out vec4 o;
+void main(){
+  if(per>0.){ float m=mod(dist,per), acc=0.; bool on=true; for(int i=0;i<8;i++){ acc+=pat[i]; if(m<acc) break; on=!on; } if(!on) discard; }
   float a=clamp(w*.5+.5-abs(edge),0.,1.)*col.a; if(a<.01)discard; o=vec4(col.rgb*a,a); }`;
 
 export interface View { cx: number; cy: number; mpp: number; w: number; h: number } // centre (m), metres per device px, size px
@@ -122,9 +123,11 @@ export class GL {
     g.uniform1f(this.loc(p, 'alpha'), alpha); g.uniform1f(this.loc(p, 'bright'), bright);
     g.bindVertexArray(m.vao); g.drawElements(g.TRIANGLES, m.n, g.UNSIGNED_INT, 0); g.bindVertexArray(null);
   }
-  drawLines(v: View, l: Lines, rgb: string, width: number, dash = 0, alpha = 1) {
+  /** dash: a run length for equal dashes and gaps, or on/off run lengths (device px, up to 8); 0 or [] is solid. */
+  drawLines(v: View, l: Lines, rgb: string, width: number, dash: number | number[] = 0, alpha = 1) {
     const g = this.g, p = this.line; this.view(p, v); const n = parseInt(rgb.slice(1), 16);
-    g.uniform2f(this.loc(p, 'vp'), v.w, v.h); g.uniform1f(this.loc(p, 'w'), width); g.uniform1f(this.loc(p, 'dash'), dash);
+    const pat = (typeof dash === 'number' ? (dash > 0 ? [dash, dash] : []) : dash).slice(0, 8), per = pat.length >= 2 ? pat.reduce((a, b) => a + b, 0) : 0, arr = new Float32Array(8); arr.set(pat);
+    g.uniform2f(this.loc(p, 'vp'), v.w, v.h); g.uniform1f(this.loc(p, 'w'), width); g.uniform1f(this.loc(p, 'per'), per); g.uniform1fv(this.loc(p, 'pat[0]'), arr);
     g.uniform4f(this.loc(p, 'col'), (n >> 16) / 255, (n >> 8 & 255) / 255, (n & 255) / 255, alpha);
     g.bindVertexArray(l.vao); g.drawArraysInstanced(g.TRIANGLE_STRIP, 0, 4, l.n); g.bindVertexArray(null);
   }

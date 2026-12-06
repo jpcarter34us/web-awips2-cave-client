@@ -1,5 +1,6 @@
 import { classify, type Device } from './gesture.ts';
-export type Item = null | { label: string; sub?: Item[] | (() => Item[]); run?: () => void; key?: string; on?: () => boolean; off?: boolean };
+/** A menu entry; art is a small picture after the label (e.g. a line pattern sample). */
+export type Item = null | { label: string; sub?: Item[] | (() => Item[]); run?: () => void; key?: string; on?: () => boolean; off?: boolean; art?: () => Node };
 export function h<K extends keyof HTMLElementTagNameMap>(tag: K, props: Record<string, any> = {}, ...kids: (Node | string | null)[]): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(props)) if (k === 'class') e.className = v; else if (k.startsWith('on')) (e as any)[k] = v; else if (k in e) (e as any)[k] = v; else e.setAttribute(k, v);
@@ -13,7 +14,7 @@ export function menu(items: Item[], x: number, y: number, depth = 0) {
   closeMenus(depth); const m = h('div', { class: 'menu', role: 'menu' });
   for (const it of items) {
     if (!it) { m.append(h('hr')); continue; }
-    const b = h('button', { class: 'mi' + (it.sub ? ' sub' : ''), role: 'menuitem', disabled: !!it.off }, h('span', { class: 'chk' }, it.on?.() ? '✓' : ''), h('span', { class: 'ml' }, it.label), h('span', { class: 'mk' }, it.sub ? '▸' : it.key ?? ''));
+    const b = h('button', { class: 'mi' + (it.sub ? ' sub' : ''), role: 'menuitem', disabled: !!it.off }, h('span', { class: 'chk' }, it.on?.() ? '✓' : ''), h('span', { class: 'ml' }, it.label, it.art?.() ?? null), h('span', { class: 'mk' }, it.sub ? '▸' : it.key ?? ''));
     const sub = () => { if (it.sub) { const r = b.getBoundingClientRect(); menu(typeof it.sub === 'function' ? it.sub() : it.sub, r.right - 2, r.top - 5, depth + 1); const c = open[depth + 1]; if (c && c.offsetLeft < r.right - 10) c.style.left = Math.max(0, r.left - c.offsetWidth + 2) + 'px'; } else closeMenus(depth + 1); };
     b.onpointerenter = sub; b.onclick = () => { if (it.sub) sub(); else { closeMenus(); it.run?.(); } }; m.append(b);
   }
@@ -75,6 +76,12 @@ export const prefs = {
   /** What dragging a Skew-T or cross section does: pan (default) or draw a zoom box (marquee). */
   get dragBox() { return localStorage.getItem('zoomDrag') === 'box'; },
   set dragBox(v: boolean) { localStorage.setItem('zoomDrag', v ? 'box' : 'pan'); listeners.forEach(f => f()); },
+  /** Show the event tracking number (e.g. "Tornado Warning #23") in hazard samples and lists (off unless turned on). */
+  get wwaNumber() { return localStorage.getItem('wwaNumber') === '1'; },
+  set wwaNumber(v: boolean) { localStorage.setItem('wwaNumber', v ? '1' : '0'); listeners.forEach(f => f()); },
+  /** Double-click (double tap) a watch, warning or advisory while sampling to open its text (on unless turned off). */
+  get wwaDblText() { return localStorage.getItem('wwaDblText') !== '0'; },
+  set wwaDblText(v: boolean) { localStorage.setItem('wwaDblText', v ? '1' : '0'); listeners.forEach(f => f()); },
   /** Model-estimated cloud-top height in the sample of IR satellite channels (on unless turned off). */
   get irCloudTop() { return localStorage.getItem('irCloudTop') !== '0'; },
   set irCloudTop(v: boolean) { localStorage.setItem('irCloudTop', v ? '1' : '0'); listeners.forEach(f => f()); },
