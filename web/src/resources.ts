@@ -492,7 +492,7 @@ export class Warnings extends Resource {
 }
 export const MAP_STYLES: Record<string, [string, string, number]> = {
   world: ['World Countries', '#8a8a8a', 1], states: ['States', '#e8e8e8', 1.4], county: ['Counties', '#6f6f6f', .8], cwa: ['CWA Boundaries', '#5aa0ff', 1.2],
-  interstate: ['Interstates', '#a0522d', 1.2], ushwy: ['US Highways', '#c89650', .9], lake: ['Lakes', '#4d7cc7', .8], rfc: ['RFC Boundaries', '#b070ff', 1.2], artcc: ['ARTCC Boundaries', '#c08040', 1], city: ['Cities', '#c8c8c8', 1],
+  interstate: ['Interstates', '#a0522d', 1.2], ushwy: ['US Highways', '#c89650', .9], sthwy: ['State Highways', '#8f8a6a', .7], lake: ['Lakes', '#4d7cc7', .8], rfc: ['RFC Boundaries', '#b070ff', 1.2], artcc: ['ARTCC Boundaries', '#c08040', 1], city: ['Cities', '#c8c8c8', 1],
 };
 export class MapRes extends Resource {
   kind = 'map' as const; name: string; private feats?: Feature[]; private L?: Lines; private pk = '';

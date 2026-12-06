@@ -479,6 +479,7 @@ MAPS = {  # name: (table, geometry column, attributes[, (filter column, value)])
     "cwa": ("cwa", "the_geom_0_004", ("wfo", "citystate")),
     "interstate": ("interstate", "the_geom_0_004", ("name",)),
     "ushwy": ("highway", "the_geom_0_004", ("hwy_symbol",), ("hwy_type", "U")),  # US highways from the road network
+    "sthwy": ("highway", "the_geom_0_004", ("hwy_symbol",), ("hwy_type", "S")),  # state highways
     "lake": ("lake", "the_geom_0_004", ("name",)),
     "rfc": ("rfc", "the_geom_0_016", ("site_id",)),
     "artcc": ("artcc", "the_geom_0_016", ("artcc",)),
