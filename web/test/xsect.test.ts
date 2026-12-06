@@ -26,3 +26,15 @@ test('cross-section temperatures in °F', () => {
   nearF(inUnit(FIELDS.td, 'F').fn(x)[0], 32, .05);
   assert.equal(inUnit(FIELDS.theta, 'F'), FIELDS.theta); assert.equal(inUnit(FIELDS.t, 'C'), FIELDS.t);
 });
+import { fmtDist, fmtHt, fmtHtFine, snapTop, topChoices, distUnit, htUnit } from '../src/xscalc.ts';
+test('cross-section units default to miles and kft', () => { assert.equal(distUnit(null), 'mi'); assert.equal(htUnit(undefined), 'kft'); assert.equal(distUnit('km'), 'km'); assert.equal(htUnit('km'), 'km'); });
+test('distance and height formatting', () => {
+  assert.equal(fmtDist(160934.4, 'mi'), '100 mi'); assert.equal(fmtDist(100e3, 'km'), '100 km'); assert.equal(fmtDist(185200, 'nm'), '100 nm');
+  assert.equal(fmtDist(8400, 'km', true), '8.4 km'); assert.equal(fmtDist(8400, 'km'), '8 km');
+  assert.equal(fmtHt(3048, 'kft'), '10 kft'); assert.equal(fmtHt(1524, 'kft'), '5.0 kft'); assert.equal(fmtHt(3048, 'km', true), '3.0 km');
+  assert.equal(fmtHtFine(1000, 'kft'), '3281 ft'); assert.equal(fmtHtFine(1000, 'km'), '1000 m');
+});
+test('radar section top keeps about the same height when the unit changes', () => {
+  assert.deepEqual(topChoices('km').map(t => t[1]), ['6 km', '9 km', '12 km', '15 km', '18 km']);
+  assert.equal(snapTop(30 * 304.8, 'km'), 9000); assert.equal(snapTop(12000, 'kft'), Math.round(40 * 304.8));
+});

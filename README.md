@@ -58,6 +58,9 @@ File > Cache can purge the gateway's cache. Anyone who can reach the gateway can
 - **Cross section readout and units**: the hover readout stays on the point under the cursor and updates when the section
   steps to another time (Follow map time, the arrows or the loop); it clears while a frame loads. **Temp** in the model
   section bar shows temperature and dewpoint in °C or °F (image, contours, colour range and readout); the choice is kept.
+  **Units** (model and radar bars) sets distance in miles (default), km or nm and height in kft (default) or km: the
+  section length, the height axes, the radar distance ticks, Top and nearby-radar list, and the readout (ft or m,
+  distance from the radar, nearest beam height). Switching the height unit keeps about the same radar Top.
 - **Radar cross section**: Radar → any WSR-88D → Radar Cross Section, or Source → Radar tilts in the cross section bar.
   Products: reflectivity, velocity, ZDR, CC, KDP and hydrometeor class (TDWR: reflectivity and velocity). Uses each
   tilt's latest sweep at the frame time, along the same baselines as model sections. Display is Interpolated (between beam

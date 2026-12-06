@@ -5,7 +5,7 @@ import { dest, distAz, type XY } from './proj.ts';
 import { barb, selectTimes, zlabel, type Entry, type LoadMode, type Scene } from './resources.ts';
 import type { Display, Tool } from './display.ts';
 import { HYDRO, cm, cmapBytes, cmapNames } from './style.ts';
-import { FIELDS, KT, inUnit, toRows, type TUnit, type XS } from './xscalc.ts';
+import { DIST_UNITS, FIELDS, HT_UNITS, KT, M_PER, distUnit, fmtDist, fmtHt, fmtHtFine, htUnit, inUnit, snapTop, toRows, topChoices, type DistUnit, type HtUnit, type TUnit, type XS } from './xscalc.ts';
 import { field, h, onPrefs, prefs, select } from './ui.ts';
 import { FULL, boxSpan, isFull, panSpan, zoomSpan, type Span } from './plotcalc.ts';
 import { Pinch, Taps } from './gesture.ts';
@@ -110,9 +110,19 @@ export class CrossSection {
   // ---- radar source
   private src: 'model' | 'radar' = localStorage.getItem('xsSrc') === 'radar' ? 'radar' : 'model';
   private site = ''; private siteAuto = true; private sites: RSite[] = []; private rt: { site: string; code: number; tilts: number[]; times: number[][] } | null = null;
-  private rmode: 'interp' | 'beams' = localStorage.getItem('xsRmode') === 'beams' ? 'beams' : 'interp'; private paths = true; private rtop = +(localStorage.getItem('xsRtop') ?? 30);
+  private rmode: 'interp' | 'beams' = localStorage.getItem('xsRmode') === 'beams' ? 'beams' : 'interp'; private paths = true;
+  /** Top of the radar section in metres (older settings kept it in kft). */
+  private rtop = +(localStorage.getItem('xsRtopM') ?? +(localStorage.getItem('xsRtop') ?? 30) * KFT);
+  /** Distance and height units: miles and kft unless changed. */
+  private dunit: DistUnit = distUnit(localStorage.getItem('xsDist')); private hunit: HtUnit = htUnit(localStorage.getItem('xsHt'));
   /** Temperature unit for temperature and dewpoint fields. */
   private tunit: TUnit = localStorage.getItem('xsTemp') === 'F' ? 'F' : 'C';
+  /** Distance and height unit pickers for the control bar. */
+  private units() {
+    return field('Units', h('span', { style: 'display:inline-flex;gap:4px' },
+      select(DIST_UNITS, this.dunit, v => { this.dunit = distUnit(v); localStorage.setItem('xsDist', this.dunit); this.controls(); this.draw(); }),
+      select(HT_UNITS, this.hunit, v => { this.hunit = htUnit(v); localStorage.setItem('xsHt', this.hunit); this.rtop = snapTop(this.rtop, this.hunit); this.controls(); this.draw(); })));
+  }
   private fld(k: string) { const f = FIELDS[k]; return f && inUnit(f, this.tunit); }
   private rprod = RX_PRODS[localStorage.getItem('xsRprod') ?? ''] ? localStorage.getItem('xsRprod')! : 'z';
   /** Product code at the current site, or 0 when this kind of radar does not make it. */
@@ -178,15 +188,15 @@ export class CrossSection {
     if (this.src === 'radar') {
       const near = this.sites.length ? this.nearestSites().slice(0, 12) : [];
       this.ctl.replaceChildren(h('b', {}, 'Cross Section'), srcSel,
-        field('Radar', select([['auto', `Nearest${this.siteAuto && this.site ? ` (${this.site.toUpperCase()})` : ''}`], ...near.map(({ s, d }) => [s.id, `${s.id.toUpperCase()} ${s.tdwr ? 'TDWR ' : ''}${Math.round(d / 1000)} km`] as [string, string])], this.siteAuto ? 'auto' : this.site, v => { this.siteAuto = v === 'auto'; if (!this.siteAuto) this.site = v; void this.times(); })),
+        field('Radar', select([['auto', `Nearest${this.siteAuto && this.site ? ` (${this.site.toUpperCase()})` : ''}`], ...near.map(({ s, d }) => [s.id, `${s.id.toUpperCase()} ${s.tdwr ? 'TDWR ' : ''}${fmtDist(d, this.dunit)}`] as [string, string])], this.siteAuto ? 'auto' : this.site, v => { this.siteAuto = v === 'auto'; if (!this.siteAuto) this.site = v; void this.times(); })),
         field('Product', select(Object.entries(RX_PRODS).map(([k, p]) => [k, p.name] as [string, string]), this.rprod, v => { this.rprod = v; localStorage.setItem('xsRprod', v); this.cmap = ''; void this.times(); })),
         ...base, field('Display', select([['interp', 'Interpolated'], ['beams', 'Beam by beam']], this.rmode, v => { this.rmode = v as 'interp' | 'beams'; localStorage.setItem('xsRmode', v); this.draw(); })),
-        chk('Beam paths', this.paths, v => { this.paths = v; this.draw(); }), field('Top', select([20, 30, 40, 50, 60].map(k => [String(k), `${k} kft`] as [string, string]), String(this.rtop), v => { this.rtop = +v; localStorage.setItem('xsRtop', v); this.zy = FULL; this.controls(); this.draw(); })), ...tail);
+        chk('Beam paths', this.paths, v => { this.paths = v; this.draw(); }), field('Top', select(topChoices(this.hunit).map(([m, l]) => [String(m), l] as [string, string]), String(snapTop(this.rtop, this.hunit)), v => { this.rtop = +v; localStorage.setItem('xsRtopM', v); this.zy = FULL; this.controls(); this.draw(); })), this.units(), ...tail);
       return;
     }
     this.ctl.replaceChildren(h('b', {}, 'Cross Section'), srcSel,
       field('Baseline', select(LET, this.letter, v => { this.letter = v; localStorage.setItem('xsLetter', v); const s = getLines()[v]; this.setLine(s ?? this.across(90)); this.controls(); })), btn('Draw', 'Draw a new baseline: press and drag on the map', () => { this.drawing = true; this.d.el.classList.add('tooling'); this.controls(); this.draw(); }, this.drawing), btn('W-E', 'West to east through the map center', () => this.setLine(this.across(90))), btn('S-N', 'South to north through the map center', () => this.setLine(this.across(0))), btn('Flip', 'Swap the two ends', () => this.setLine({ a: this.line.b, b: this.line.a })),
-      field('Image', select(opt(true), this.img, v => { this.img = v; this.cmap = ''; re(); })), field('Colormap', select([['', 'Default'], ...cmapNames().map(n => [n, n] as [string, string])], this.cmap, v => { this.cmap = v; this.draw(); })), field('Contours', select(opt(true), this.c1, v => { this.c1 = v; re(); })), select(opt(true), this.c2, v => { this.c2 = v; re(); }), field('Temp', select([['C', '°C'], ['F', '°F']], this.tunit, v => { this.tunit = v as TUnit; localStorage.setItem('xsTemp', v); this.draw(); })), field('Top', select([['100', '100 mb'], ['200', '200 mb'], ['300', '300 mb'], ['500', '500 mb'], ['700', '700 mb']], String(this.top), v => { this.top = +v; this.zy = FULL; this.controls(); this.draw(); })), chk('Wind', this.barbs, v => { this.barbs = v; this.draw(); }), chk('Terrain', this.terrain, v => { this.terrain = v; this.draw(); }), chk('Follow map time', this.sync, v => { this.sync = v; if (v) this.follow(); }),
+      field('Image', select(opt(true), this.img, v => { this.img = v; this.cmap = ''; re(); })), field('Colormap', select([['', 'Default'], ...cmapNames().map(n => [n, n] as [string, string])], this.cmap, v => { this.cmap = v; this.draw(); })), field('Contours', select(opt(true), this.c1, v => { this.c1 = v; re(); })), select(opt(true), this.c2, v => { this.c2 = v; re(); }), field('Temp', select([['C', '°C'], ['F', '°F']], this.tunit, v => { this.tunit = v as TUnit; localStorage.setItem('xsTemp', v); this.draw(); })), this.units(), field('Top', select([['100', '100 mb'], ['200', '200 mb'], ['300', '300 mb'], ['500', '500 mb'], ['700', '700 mb']], String(this.top), v => { this.top = +v; this.zy = FULL; this.controls(); this.draw(); })), chk('Wind', this.barbs, v => { this.barbs = v; this.draw(); }), chk('Terrain', this.terrain, v => { this.terrain = v; this.draw(); }), chk('Follow map time', this.sync, v => { this.sync = v; if (v) this.follow(); }),
       btn('◀', 'Previous time', () => this.go(this.i - 1)), btn(this.playing ? '⏸' : '⟳', 'Loop the section', () => this.play(), !!this.playing), btn('▶', 'Next time', () => this.go(this.i + 1)), h('span', { class: 'frame' }, e ? `F${String(e.fcst / 3600).padStart(3, '0')} ${zlabel(e.valid)}` : ''), ...(prefs.plotZoom ? [btn('⬚ Box zoom', 'Box zoom: drag a box on the section to zoom to it. Off: dragging pans. Shift-drag does the other one; the wheel always zooms.', () => { prefs.dragBox = !prefs.dragBox; }, prefs.dragBox)] : []), ...(this.zoomed ? [btn('Reset zoom', 'Back to the whole section (or double-click it)', () => this.resetZoom())] : []), btn(this.max ? 'Restore' : 'Maximize', 'Maximize the section', () => { this.max = !this.max; this.el.classList.toggle('max', this.max); this.controls(); }), btn('✕', 'Close cross section', () => this.close()));
   }
   /** Each tilt's latest sweep at or before the frame, sampled along the line. */
@@ -237,14 +247,14 @@ export class CrossSection {
     if (this.hover) { c.strokeStyle = '#fff'; c.lineWidth = 1; c.setLineDash([3, 3]); c.beginPath(); c.moveTo(X(this.hover.i), g.y0); c.lineTo(X(this.hover.i), g.y1); c.moveTo(g.x0, Y(this.hover.p)); c.lineTo(g.x1, Y(this.hover.p)); c.stroke(); c.setLineDash([]); }
     c.restore(); c.strokeStyle = '#888'; c.lineWidth = 1; c.strokeRect(g.x0, g.y0, g.x1 - g.x0, g.y1 - g.y0); c.font = '11px system-ui'; c.fillStyle = '#ddd'; c.textBaseline = 'middle';
     let lp = 1e9; for (const p of [1050, 1000, 975, 950, 925, 900, 875, 850, 825, 800, 775, 750, 700, 650, 600, 550, 500, 450, 400, 350, 300, 250, 200, 150, 100]) if (p >= this.top && vis(Y(p)) && lp - Y(p) > 12 && (this.zy[1] - this.zy[0] < .6 || ![1050, 975, 950, 900, 875, 825, 800, 775, 750, 650, 550, 450, 350].includes(p))) { lp = Y(p); c.textAlign = 'right'; c.fillText(String(p), g.x0 - 5, Y(p)); c.strokeStyle = '#777'; c.beginPath(); c.moveTo(g.x0 - 3, Y(p)); c.lineTo(g.x0, Y(p)); c.stroke(); }
-    if (x.f.GH) { c.textAlign = 'left'; const m = Math.round(this.fx(.5) * (x.n - 1)); let ly = 1e9; x.levels.forEach((p, k) => { const z = x.f.GH[k * x.n + m]; if (p < this.top || z !== z || ly - Y(p) < 22 || !vis(Y(p))) return; ly = Y(p); c.fillText(`${(z * 3.28084 / 1000).toFixed(z < 3000 ? 1 : 0)} kft`, g.x1 + 5, Y(p)); }); }
+    if (x.f.GH) { c.textAlign = 'left'; const m = Math.round(this.fx(.5) * (x.n - 1)); let ly = 1e9; x.levels.forEach((p, k) => { const z = x.f.GH[k * x.n + m]; if (p < this.top || z !== z || ly - Y(p) < 22 || !vis(Y(p))) return; ly = Y(p); c.fillText(fmtHt(z, this.hunit), g.x1 + 5, Y(p)); }); }
     c.textAlign = 'center'; c.font = 'bold 14px system-ui'; c.fillStyle = '#fff'; if (this.zx[0] <= 0) c.fillText(this.letter, g.x0, g.y1 + 12); if (this.zx[1] >= 1) c.fillText(this.letter + "'", g.x1, g.y1 + 12); c.font = '11px system-ui'; c.fillStyle = '#ccc'; const nT = Math.max(2, Math.floor((g.x1 - g.x0) / 130)); for (let j = 0; j <= nT; j++) { const i = Math.round(this.fx(j / nT) * (x.n - 1)); const off = j === 0 ? 34 : j === nT ? -34 : 0; c.fillText(`${Math.abs(x.lat[i]).toFixed(1)}${x.lat[i] < 0 ? 'S' : 'N'} ${Math.abs(x.lon[i]).toFixed(1)}${x.lon[i] < 0 ? 'W' : 'E'}`, X(i) + off, g.y1 + (off ? 26 : 12)); }
-    c.textAlign = 'left'; c.font = '12px Menlo, monospace'; let tx = g.x0; const lab = (t: string, col: string) => { c.fillStyle = col; c.fillText(t, tx, 13); tx += c.measureText(t).width + 18; }; lab(`${this.model} ${zlabel(e.ref)} F${String(e.fcst / 3600).padStart(3, '0')}`, '#fff'); for (const [k, col] of [[this.img, '#ddd'], [this.c1, '#ffff00'], [this.c2, '#00ffff']]) if (this.fld(k)) lab(`${this.fld(k).name} (${this.fld(k).unit})`, col); lab(`${(x.length / 1852).toFixed(0)} nm`, '#aaa');
+    c.textAlign = 'left'; c.font = '12px Menlo, monospace'; let tx = g.x0; const lab = (t: string, col: string) => { c.fillStyle = col; c.fillText(t, tx, 13); tx += c.measureText(t).width + 18; }; lab(`${this.model} ${zlabel(e.ref)} F${String(e.fcst / 3600).padStart(3, '0')}`, '#fff'); for (const [k, col] of [[this.img, '#ddd'], [this.c1, '#ffff00'], [this.c2, '#00ffff']]) if (this.fld(k)) lab(`${this.fld(k).name} (${this.fld(k).unit})`, col); lab(fmtDist(x.length, this.dunit), '#aaa');
     this.boxDraw(c); this.note.textContent = [...new Set(notes)].join('.  ');
   }
   /** Reflectivity section: interpolated between tilts, or each tilt as a band one beam wide. */
   private drawRadar(c: CanvasRenderingContext2D, W: number, H: number, x: RX, e: Entry) {
-    const g = this.geo = { x0: 52, x1: W - 70, y0: 26, y1: H - 34 }, top = this.rtop * KFT, X = (i: number) => this.px(i / (x.n - 1)), Y = (z: number) => this.py(1 - z / top);
+    const g = this.geo = { x0: 52, x1: W - 70, y0: 26, y1: H - 34 }, top = this.rtop, X = (i: number) => this.px(i / (x.n - 1)), Y = (z: number) => this.py(1 - z / top);
     this.resample();
     const P = RX_PRODS[x.prod], isZ = x.prod === 'z', show = (d: number) => isZ ? d >= 5 : d > EMPTY;
     const cmap = cmapBytes(this.cmap || cm(P.cmap)), col = (v: number) => { const k = Math.max(0, Math.min(255, Math.round((v - P.min) / (P.max - P.min) * 255))) * 4; return [cmap[k], cmap[k + 1], cmap[k + 2], cmap[k + 3]]; };
@@ -274,13 +284,13 @@ export class CrossSection {
     c.restore();
     c.strokeStyle = '#888'; c.lineWidth = 1; c.strokeRect(g.x0, g.y0, g.x1 - g.x0, g.y1 - g.y0); c.font = '11px system-ui'; c.fillStyle = '#ddd'; c.textBaseline = 'middle';
     // Height axis (above the radar) and tilt labels at the right end of each beam.
-    const zLo = this.rtop * (1 - this.zy[1]), zHi = this.rtop * (1 - this.zy[0]), step = niceInterval(zHi - zLo, 7); c.textAlign = 'right'; for (let k = Math.ceil(zLo / step - 1e-9) * step; k <= zHi + 1e-9; k += step) { c.fillText(`${+k.toFixed(1)}`, g.x0 - 6, Y(k * KFT)); c.strokeStyle = '#333'; c.beginPath(); c.moveTo(g.x0, Y(k * KFT)); c.lineTo(g.x1, Y(k * KFT)); c.stroke(); }
-    c.save(); c.translate(13, (g.y0 + g.y1) / 2); c.rotate(-Math.PI / 2); c.textAlign = 'center'; c.fillText('kft above radar', 0, 0); c.restore();
+    const hu = M_PER[this.hunit], zLo = this.rtop / hu * (1 - this.zy[1]), zHi = this.rtop / hu * (1 - this.zy[0]), step = niceInterval(zHi - zLo, 7); c.textAlign = 'right'; for (let k = Math.ceil(zLo / step - 1e-9) * step; k <= zHi + 1e-9; k += step) { c.fillText(`${+k.toFixed(1)}`, g.x0 - 6, Y(k * hu)); c.strokeStyle = '#333'; c.beginPath(); c.moveTo(g.x0, Y(k * hu)); c.lineTo(g.x1, Y(k * hu)); c.stroke(); }
+    c.save(); c.translate(13, (g.y0 + g.y1) / 2); c.rotate(-Math.PI / 2); c.textAlign = 'center'; c.fillText(`${this.hunit} above radar`, 0, 0); c.restore();
     c.textAlign = 'left'; c.fillStyle = '#aaa'; let ly = 1e9;
     const iEnd = Math.min(x.n - 1, Math.floor(this.zx[1] * (x.n - 1))); for (let k = x.elevs.length - 1; k >= 0; k--) { let i = iEnd; while (i > 0 && Number.isNaN(x.vals[k][i])) i--; const y = Y(beamHeight(x.rng[i], x.elevs[k])); if (y < g.y0 || y > g.y1 || Math.abs(ly - y) < 11) continue; ly = y; c.fillText(`${x.elevs[k].toFixed(1)}°`, g.x1 + 4, y); }
     // Distance along the line and the ends.
     c.textAlign = 'center'; c.font = 'bold 14px system-ui'; c.fillStyle = '#fff'; if (this.zx[0] <= 0) c.fillText(this.letter, g.x0, g.y1 + 12); if (this.zx[1] >= 1) c.fillText(this.letter + "'", g.x1, g.y1 + 12);
-    c.font = '11px system-ui'; c.fillStyle = '#ccc'; const nT = Math.max(2, Math.floor((g.x1 - g.x0) / 120)); for (let j = 1; j < nT; j++) { const f = j / nT, km = x.along * this.fx(f) / 1000; c.fillText(`${km < 20 && this.zoomed ? km.toFixed(1) : Math.round(km)} km`, g.x0 + (g.x1 - g.x0) * f, g.y1 + 12); }
+    c.font = '11px system-ui'; c.fillStyle = '#ccc'; const nT = Math.max(2, Math.floor((g.x1 - g.x0) / 120)); for (let j = 1; j < nT; j++) { const f = j / nT; c.fillText(fmtDist(x.along * this.fx(f), this.dunit, this.zoomed), g.x0 + (g.x1 - g.x0) * f, g.y1 + 12); }
     // Colour bar.
     const lo = isZ ? 5 : P.cat ? 0 : P.min, hi = isZ ? 80 : P.cat ? 150 : P.max, bx = g.x1 + 38, by0 = g.y0, by1 = g.y1, BY = (v: number) => by1 - (by1 - by0) * (v - lo) / (hi - lo);
     for (let j = 0; j < 200; j++) { const v = lo + (hi - lo) * j / 199, cc = col(P.cat ? Math.round(v / 10) * 10 : v); c.fillStyle = `rgb(${cc[0]},${cc[1]},${cc[2]})`; c.fillRect(bx, BY(v) - 2, 10, 3); }
@@ -298,11 +308,11 @@ export class CrossSection {
     const g = this.geo, b = this.cv.getBoundingClientRect(), fx = (ev.clientX - b.left - g.x0) / (g.x1 - g.x0), fy = (ev.clientY - b.top - g.y0) / (g.y1 - g.y0);
     if (fx < 0 || fx > 1 || fy < 0 || fy > 1) { this.hover = null; this.read.textContent = ''; }
     else {
-      const i = Math.round(this.fx(fx) * (x.n - 1)), z = this.rtop * KFT * (1 - this.fy(fy)), r = x.rng[i], v = x.vals.map(a => a[i]), P = RX_PRODS[x.prod], d = between(z, r, x.elevs, v, P.cat); this.hover = { i, p: z };
+      const i = Math.round(this.fx(fx) * (x.n - 1)), z = this.rtop * (1 - this.fy(fy)), r = x.rng[i], v = x.vals.map(a => a[i]), P = RX_PRODS[x.prod], d = between(z, r, x.elevs, v, P.cat); this.hover = { i, p: z };
       const val = x.prod === 'z' ? (d >= 5 ? `${d.toFixed(1)} dBZ` : 'no echo') : !(d > EMPTY) ? 'no data' : P.cat ? HYDRO[Math.round(d)] ?? `class ${d}` : `${P.name.replace(/ \(.*/, '')} ${d.toFixed(P.dec)}${P.unit ? ' ' + P.unit : ''}`;
       let near = -1; x.elevs.forEach((el, k) => { if (!Number.isNaN(v[k]) && (near < 0 || Math.abs(beamHeight(r, el) - z) < Math.abs(beamHeight(r, x.elevs[near]) - z))) near = k; });
-      const parts = [`${(z / KFT).toFixed(1)} kft`, `${(r / 1852).toFixed(0)} nm from ${x.site.toUpperCase()}`, `${x.lat[i].toFixed(2)}, ${x.lon[i].toFixed(2)}`, Number.isNaN(d) ? 'not sampled' : val];
-      if (near >= 0) parts.push(`nearest beam ${x.elevs[near].toFixed(1)}° at ${(beamHeight(r, x.elevs[near]) / KFT).toFixed(1)} kft`);
+      const parts = [fmtHt(z, this.hunit, true), `${fmtDist(r, this.dunit)} from ${x.site.toUpperCase()}`, `${x.lat[i].toFixed(2)}, ${x.lon[i].toFixed(2)}`, Number.isNaN(d) ? 'not sampled' : val];
+      if (near >= 0) parts.push(`nearest beam ${x.elevs[near].toFixed(1)}° at ${fmtHt(beamHeight(r, x.elevs[near]), this.hunit, true)}`);
       this.read.textContent = parts.join('   ');
     }
   }
@@ -317,7 +327,7 @@ export class CrossSection {
   private moveModel(ev: Pt, x: XS) {
     const g = this.geo; const b = this.cv.getBoundingClientRect(), fx = (ev.clientX - b.left - g.x0) / (g.x1 - g.x0), fy = (ev.clientY - b.top - g.y0) / (g.y1 - g.y0); if (fx < 0 || fx > 1 || fy < 0 || fy > 1) { this.hover = null; this.read.textContent = ''; } else {
       const i = Math.round(this.fx(fx) * (x.n - 1)), p = this.top * Math.pow(1050 / this.top, this.fy(fy)); this.hover = { i, p }; let k = x.levels.findIndex((l, j) => j + 1 < x.levels.length && l >= p && x.levels[j + 1] <= p); const w = k < 0 ? 0 : Math.log(x.levels[k] / p) / Math.log(x.levels[k] / x.levels[k + 1]);
-      const s = (v: Float32Array) => k < 0 ? NaN : v[k * x.n + i] * (1 - w) + v[(k + 1) * x.n + i] * w, parts = [`${p.toFixed(0)} mb`]; if (x.f.GH) { const z = s(x.f.GH); if (z === z) parts.push(`${(z * 3.28084).toFixed(0)} ft`); } parts.push(`${x.lat[i].toFixed(2)}, ${x.lon[i].toFixed(2)}`);
+      const s = (v: Float32Array) => k < 0 ? NaN : v[k * x.n + i] * (1 - w) + v[(k + 1) * x.n + i] * w, parts = [`${p.toFixed(0)} mb`]; if (x.f.GH) { const z = s(x.f.GH); if (z === z) parts.push(fmtHtFine(z, this.hunit)); } parts.push(`${x.lat[i].toFixed(2)}, ${x.lon[i].toFixed(2)}`);
       if (x.ps[i] < p && this.terrain) parts.push('below ground'); else { for (const f of new Set([this.img, this.c1, this.c2])) if (this.fld(f) && this.fld(f).need.every(n => x.f[n])) { const v = s(this.fld(f).fn(x)); if (v === v) parts.push(`${this.fld(f).name} ${v.toFixed(1)} ${this.fld(f).unit}`); } if (x.f.uW && x.f.vW) { const u = s(x.f.uW), v = s(x.f.vW); if (u === u) parts.push(`${String(Math.round(((Math.atan2(-u, -v) * 180 / Math.PI + 360) % 360) / 5) * 5 || 360).padStart(3, '0')}° ${(Math.hypot(u, v) * KT).toFixed(0)} kt`); } }
       this.read.textContent = parts.join('   ');
     }

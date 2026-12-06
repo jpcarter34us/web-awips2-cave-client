@@ -41,3 +41,22 @@ export function toRows(x: XS, v: Float32Array, rows: number, pTop: number, pBot:
   }
   return o;
 }
+/** Cross-section distance and height units: miles and kft by default. */
+export type DistUnit = 'mi' | 'km' | 'nm';
+export type HtUnit = 'kft' | 'km';
+export const DIST_UNITS: [DistUnit, string][] = [['mi', 'mi'], ['km', 'km'], ['nm', 'nm']];
+export const HT_UNITS: [HtUnit, string][] = [['kft', 'kft'], ['km', 'km']];
+/** Metres per unit. */
+export const M_PER: Record<DistUnit | HtUnit, number> = { mi: 1609.344, km: 1000, nm: 1852, kft: 304.8 };
+export const distUnit = (v: unknown): DistUnit => v === 'km' || v === 'nm' ? v : 'mi';
+export const htUnit = (v: unknown): HtUnit => v === 'km' ? 'km' : 'kft';
+/** "124 mi"; with fine, short distances get a decimal ("8.4 km"). */
+export function fmtDist(m: number, u: DistUnit, fine = false) { const v = m / M_PER[u]; return `${fine && v < 20 ? v.toFixed(1) : Math.round(v)} ${u}`; }
+/** Height in the unit's natural fine form for readouts: "12345 ft" for kft, "3763 m" for km. */
+export function fmtHtFine(m: number, u: HtUnit) { return u === 'kft' ? `${Math.round(m * 3.28084)} ft` : `${Math.round(m)} m`; }
+/** "12.3 kft" / "3.8 km" (no decimal at 10 or more unless keep). */
+export function fmtHt(m: number, u: HtUnit, keep = false) { const v = m / M_PER[u]; return `${v.toFixed(keep || v < 10 ? 1 : 0)} ${u}`; }
+/** Radar section tops offered for each height unit, in metres. */
+export function topChoices(u: HtUnit): [number, string][] { return (u === 'kft' ? [20, 30, 40, 50, 60] : [6, 9, 12, 15, 18]).map(k => [Math.round(k * M_PER[u]), `${k} ${u}`]); }
+/** The offered top nearest a height in metres (so switching units keeps about the same top). */
+export function snapTop(m: number, u: HtUnit) { return topChoices(u).reduce((a, b) => Math.abs(b[0] - m) < Math.abs(a[0] - m) ? b : a)[0]; }
