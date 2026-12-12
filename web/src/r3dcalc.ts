@@ -262,7 +262,9 @@ export function envFrom(levels: { z: number; t: number }[]): Env | null {
 }
 
 /** Per column of a reflectivity grid (index j * n + i); NaN where there is nothing. Heights m MSL. */
-export interface Columns { n: number; km: number; comp: Float32Array; top18: Float32Array; top30: Float32Array; top50: Float32Array; vil: Float32Array; mesh: Float32Array }
+export interface Columns { n: number; km: number; comp: Float32Array; top18: Float32Array; top30: Float32Array; top50: Float32Array; vil: Float32Array; mesh: Float32Array;
+  /** Base reflectivity: the lowest sampled cell's value (the lowest tilt's, near enough), and its height (m MSL). */
+  base: Float32Array; baseZ: Float32Array }
 /** Witt et al. (1998) hail kinetic energy weight between 40 and 50 dBZ. */
 const wz = (d: number) => d <= 40 ? 0 : d >= 50 ? 1 : (d - 40) / 10;
 /**
@@ -272,11 +274,12 @@ const wz = (d: number) => d <= 40 ? 0 : d >= 50 ? 1 : (d - 40) / 10;
  */
 export function columns(v: Vol, env: Env | null): Columns {
   const { n, nz, ztop, km } = v.h, dz = ztop / nz, N = n * n, val = (c: number) => codeValue(v.h, c);
-  const mk = () => new Float32Array(N).fill(NaN), comp = mk(), top18 = mk(), top30 = mk(), top50 = mk(), vil = mk(), mesh = mk();
+  const mk = () => new Float32Array(N).fill(NaN), comp = mk(), top18 = mk(), top30 = mk(), top50 = mk(), vil = mk(), mesh = mk(), base = mk(), baseZ = mk();
   for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
     const o = j * n + i; let mx = -Infinity, vl = 0, shi = 0, any = false; const tops = [NaN, NaN, NaN], thr = [18, 30, 50];
     for (let k = 0; k < nz; k++) {
-      const c = v.q[k * N + o]; if (c < 2) continue; const d = val(c); any = true; if (d > mx) mx = d;
+      const c = v.q[k * N + o]; if (c >= 1 && baseZ[o] !== baseZ[o]) { baseZ[o] = (k + .5) * dz; if (c >= 2) base[o] = val(c); }
+      if (c < 2) continue; const d = val(c); any = true; if (d > mx) mx = d;
       const zc = (k + .5) * dz;
       if (d > 0) vl += 3.44e-6 * Math.pow(Math.pow(10, Math.min(d, 56) / 10), 4 / 7) * dz;
       if (env && d >= 40) { const wt = zc <= env.z0 ? 0 : zc >= env.z20 ? 1 : (zc - env.z0) / (env.z20 - env.z0); shi += wt * 5e-6 * Math.pow(10, .084 * d) * wz(d) * dz; }
@@ -290,7 +293,7 @@ export function columns(v: Vol, env: Env | null): Columns {
     comp[o] = mx; top18[o] = tops[0]; top30[o] = tops[1]; top50[o] = tops[2]; vil[o] = vl;
     if (env) mesh[o] = 2.54 * Math.sqrt(.1 * shi);
   }
-  return { n, km, comp, top18, top30, top50, vil, mesh };
+  return { n, km, comp, top18, top30, top50, vil, mesh, base, baseZ };
 }
 
 /** A storm cell: centre (grid km), size and its strongest column values. */
@@ -379,17 +382,22 @@ export function stormRelative(v: Vol, mo: [number, number]): Uint8Array {
 }
 
 /** Colour stops for the ground maps of column products. */
-export type GroundKind = 'none' | 'comp' | 'top18' | 'top50' | 'vil' | 'mesh';
+export type GroundKind = 'none' | 'base' | 'comp' | 'top18' | 'top50' | 'vil' | 'mesh' | 'ptRAP13' | 'ptHRRR';
+/** Ground maps that come from a model rather than the radar volume. */
+export const isPtype = (k: GroundKind): k is 'ptRAP13' | 'ptHRRR' => k === 'ptRAP13' || k === 'ptHRRR';
 export const GROUND: Record<Exclude<GroundKind, 'none'>, { name: string; unit: string; stops: [number, string][] }> = {
+  base: { name: 'Base reflectivity (lowest tilt)', unit: 'dBZ', stops: [] },
   comp: { name: 'Composite reflectivity', unit: 'dBZ', stops: [] },
   top18: { name: 'Echo top (18 dBZ)', unit: 'kft', stops: [[5, '#4a4a4a'], [15, '#2a6fdb'], [25, '#18a558'], [35, '#e8d82a'], [45, '#f08a24'], [55, '#e0302e'], [65, '#c040c8'], [75, '#ffffff']] },
   top50: { name: '50 dBZ echo top', unit: 'kft', stops: [[5, '#2a6fdb'], [15, '#18a558'], [25, '#e8d82a'], [35, '#f08a24'], [45, '#e0302e'], [55, '#c040c8'], [65, '#ffffff']] },
   vil: { name: 'VIL', unit: 'kg/m²', stops: [[1, '#4a4a4a'], [10, '#2a6fdb'], [20, '#18a558'], [30, '#e8d82a'], [45, '#f08a24'], [60, '#e0302e'], [70, '#c040c8'], [80, '#ffffff']] },
   mesh: { name: 'MESH (hail size)', unit: 'in', stops: [[.25, '#18a558'], [.75, '#e8d82a'], [1, '#f08a24'], [1.5, '#e0302e'], [2, '#c040c8'], [2.75, '#8a4be0'], [4, '#ffffff']] },
+  ptRAP13: { name: 'Precip type (RAP)', unit: '', stops: [] },
+  ptHRRR: { name: 'Precip type (HRRR)', unit: '', stops: [] },
 };
 /** A ground map value in its display unit (kft for tops, inches for MESH). */
 export function groundValue(col: Columns, k: Exclude<GroundKind, 'none'>, o: number): number {
-  const x = k === 'comp' ? col.comp[o] : k === 'top18' ? col.top18[o] : k === 'top50' ? col.top50[o] : k === 'vil' ? col.vil[o] : col.mesh[o];
+  const x = k === 'base' ? col.base[o] : k === 'comp' ? col.comp[o] : k === 'top18' ? col.top18[o] : k === 'top50' ? col.top50[o] : k === 'vil' ? col.vil[o] : col.mesh[o];
   return k === 'top18' || k === 'top50' ? x / 304.8 : k === 'mesh' ? x / 25.4 : x;
 }
 /** Stepped colour from stops; null below the first. */
@@ -438,4 +446,11 @@ export function moveLine(l: XsLine, op: { side?: number; along?: number; turn?: 
   }
   const inside = (p: [number, number]) => Math.abs(p[0]) <= H + 1e-9 && Math.abs(p[1]) <= H + 1e-9;
   return inside(A) && inside(B) ? [A, B] : l;
+}
+
+/** Colour of a precipitation-type value (class * 32 + shade 0-31) from class colours [light, mid, intense]; null for none. */
+export function ptypeColor(v: number, classes: [number, number, number][][]): [number, number, number] | null {
+  const k = v >> 5, sh = v & 31, cc = classes[k - 1]; if (!v || !cc) return null;
+  const f = sh / 31, [p, q, t] = f < .5 ? [cc[0], cc[1], f * 2] : [cc[1], cc[2], f * 2 - 1];
+  return [0, 1, 2].map(i => Math.round(p[i] + (q[i] - p[i]) * t)) as [number, number, number];
 }

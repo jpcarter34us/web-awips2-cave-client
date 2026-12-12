@@ -195,7 +195,12 @@ menu gains **View in 3D Radar**, which opens the nearest radar centred on the cl
   - up to three solid surfaces (e.g. 30, 50, 60 dBZ) and lighting;
   - vertical stretch (1-8×), box width (120-480 km), top, grid quality and frame count;
   - a horizontal slice (CAPPI) and west-east and south-north slices;
-  - map layers and distance and height units (shared with D2D cross sections).
+  - map layers, including city names on the terrain (biggest first, spaced out), and distance and height units (shared
+    with D2D cross sections);
+  - **My location** (under Maps): a blue pin at the device's location, as D2D's Use My Location (it follows that
+    setting until changed here; the browser asks first, and only shares it with HTTPS or localhost pages). **Centre on
+    me** moves the box there with the nearest radar. Sample adds the distance and direction from you, and the legend
+    says when you are outside the box. The location is refreshed every five minutes while shown.
 - **Controls**: drag to orbit; right-drag or Shift-drag to pan; wheel or pinch to zoom; double-click (or R) resets.
   Top looks straight down.
 - **Sample** (S) shows the value under the cursor with its height above sea level and ground, position, the nearest
@@ -205,11 +210,17 @@ menu gains **View in 3D Radar**, which opens the nearest radar centred on the cl
   - **Move the line** to sample nearby: drag its end handles or its middle one in the 3D view, or use the panel's
     buttons (shift left or right of A→B, slide toward A or B, turn 5°) with a step of 0.5-10 in the distance unit.
     Keys: Shift+arrows shift and slide, `[` and `]` turn.
+  - **Product**: the panel's selector plots any product on the section ("Same as 3D" by default), loading it for the
+    frame on screen when it differs from the 3D view's.
 - **Storm tools** (settings panel):
   - **0 °C and −20 °C levels** are drawn as rings round the box and dashed lines on cross sections. They come from the
     RAP13 sounding at the box centre. EDEX keeps only recent runs, so for past cases type them in.
-  - **Ground map**: composite reflectivity, 18 dBZ echo top, 50 dBZ echo top, VIL or MESH, draped on the terrain and
-    computed in the browser from the reflectivity grid. Echo tops are interpolated toward the level above. VIL follows
+  - **Ground map**: base reflectivity, composite reflectivity, 18 dBZ echo top, 50 dBZ echo top, VIL or MESH, draped on
+    the terrain and computed in the browser from the reflectivity grid. Base reflectivity is each column's lowest
+    sampled value, which is the lowest tilt's near enough (Sample gives its height). **Precip type (RAP or HRRR)** drapes
+    the model's precipitation type instead (rain, snow, sleet, freezing rain and mixes, shaded by the model's
+    reflectivity as in D2D), from the run valid nearest the frame (not F00, which has no precipitation flags); the
+    gateway resamples it onto the box. Echo tops are interpolated toward the level above. VIL follows
     Greene and Clark (1972), with reflectivity capped at 56 dBZ. MESH (Maximum Expected Size of Hail) follows Witt et al.
     (1998) using the two levels.
   - **Sample** adds the column under the cursor: maximum reflectivity, 18 and 50 dBZ tops, how far the 50 dBZ top

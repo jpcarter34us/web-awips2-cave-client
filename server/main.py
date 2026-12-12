@@ -214,31 +214,41 @@ def _grid_at(model, param, levels, ref, fcst):
     return None
 
 
+def _ptype(model, ref, fcst, shade, levels=("0.0FH", "0.0SFC")):
+    """Precipitation type as class*32 + shade (NaN: none) and its grid."""
+    mrms = model.startswith("MRMS")
+    g = _grid_at(model, "PrecipType" if mrms else "PTyp", list(levels), ref, fcst)
+    if g is None:
+        raise KeyError("EDEX has no precipitation type at this time")
+    a = np.nan_to_num(np.asarray(g.getRawData(), dtype="f4"), nan=0).round().astype(int)
+    cls = np.zeros(a.shape, "i4")
+    bins = np.full(a.shape, 20, "i4")
+    for code, v in (PT_MRMS if mrms else PT_MODEL).items():
+        k = a == code
+        if mrms:
+            cls[k], bins[k] = v
+        else:
+            cls[k] = v
+    shaded = False
+    if shade and not mrms:
+        z = None
+        for zp in ("CXR", "REFC"):   # shading is optional: either can be missing for this hour
+            try:
+                z = z or _grid_at(model, zp, ["0.0EA"], ref, fcst)
+            except KeyError:
+                pass
+        if z is not None:
+            zz = np.asarray(z.getRawData(), dtype="f4")
+            if zz.shape == a.shape:
+                bins = np.where(np.isfinite(zz), np.clip((zz - 5) / 50 * 31, 0, 31), 4).astype("i4")
+                shaded = True
+    return np.where(cls > 0, cls * 32 + bins, np.nan).astype("f4"), g, shaded
+
+
 @app.get("/api/grid/ptype")
 def grid_ptype(model: str, ref: int, fcst: int = 0, shade: int = 1, maxdim: int = Query(2200, le=4000, ge=16)):
     def go():
-        mrms = model.startswith("MRMS")
-        g = _grid_at(model, "PrecipType" if mrms else "PTyp", ["0.0FH", "0.0SFC"], ref, fcst)
-        if g is None:
-            raise KeyError("EDEX has no precipitation type at this time")
-        a = np.nan_to_num(np.asarray(g.getRawData(), dtype="f4"), nan=0).round().astype(int)
-        cls = np.zeros(a.shape, "i4")
-        bins = np.full(a.shape, 20, "i4")
-        for code, v in (PT_MRMS if mrms else PT_MODEL).items():
-            k = a == code
-            if mrms:
-                cls[k], bins[k] = v
-            else:
-                cls[k] = v
-        shaded = False
-        if shade and not mrms:
-            z = _grid_at(model, "CXR", ["0.0EA"], ref, fcst) or _grid_at(model, "REFC", ["0.0EA"], ref, fcst)
-            if z is not None:
-                zz = np.asarray(z.getRawData(), dtype="f4")
-                if zz.shape == a.shape:
-                    bins = np.where(np.isfinite(zz), np.clip((zz - 5) / 50 * 31, 0, 31), 4).astype("i4")
-                    shaded = True
-        out = np.where(cls > 0, cls * 32 + bins, np.nan).astype("f4")
+        out, g, shaded = _ptype(model, ref, fcst, shade)
         o, geo = decimate(out, edex.grid_geometry(g), maxdim)
         b = quantize(o, {"kind": "grid", "unit": "", "shaded": shaded, **geo})
         return b
@@ -480,6 +490,32 @@ def r3d_terrain(lat: float = Query(..., ge=-90, le=90), lon: float = Query(..., 
     _r3d()
     lat, lon = round(lat, 3), round(lon, 3)
     return cached_bin(("r3dterr", 1, edex.HOST, lat, lon, km, n), lambda: pack({"kind": "terrain", "lat": lat, "lon": lon, "km": km, "n": n}, level2.terrain(lat, lon, km, n)))
+
+
+@app.get("/api/r3d/ptype")
+def r3d_ptype(model: str, t: int, lat: float = Query(..., ge=-90, le=90), lon: float = Query(..., ge=-180, le=180), km: int = Query(240, ge=40, le=800), n: int = Query(224, ge=32, le=512)):
+    """A model's precipitation type on the 3D box's ground grid, from the run and hour valid nearest t (not F00, which has
+    no precipitation flags). Values are class*32 + shade as for /api/grid/ptype; 0 is none."""
+    _r3d()
+    if model not in ("RAP13", "HRRR", "NAM12", "GFS20"):
+        raise HTTPException(400, "unknown model")
+    lat, lon, t = round(lat, 3), round(lon, 3), round(t / 900e3) * 900000
+
+    def go():
+        lv = next((l for l in ("0.0FH", "0.0SFC") if l in [str(x) for x in edex.levels("grid", model, "PTyp")]), None)
+        ts = [x for x in edex.times("grid", model, "PTyp", lv)] if lv else []
+        ts = [x for x in ts if edex.fcst_s(x) > 0]
+        if not ts:
+            raise KeyError(f"EDEX has no {model} precipitation type")
+        gap, _, best = min((abs(edex.ref_ms(x) + edex.fcst_s(x) * 1000 - t), -edex.ref_ms(x), x) for x in ts)
+        if gap > 5400e3:
+            raise KeyError(f"EDEX has no {model} precipitation type valid near that time")
+        ref, fcst = edex.ref_ms(best), edex.fcst_s(best)
+        a, g, shaded = _ptype(model, ref, fcst, 1, (lv,))
+        glon, glat = (np.asarray(x, "f8") for x in g.getLatLonCoords())
+        q = np.nan_to_num(level2.resample(a, glon, glat, lat, lon, km, n), nan=0).astype(np.uint8)
+        return pack({"kind": "ptype", "model": model, "ref": ref, "fcst": fcst, "shaded": shaded, "n": n}, q)
+    return cached_bin(("r3dpt", 1, edex.HOST, model, t, lat, lon, km, n), go)
 
 
 # ---------------------------------------------------------------- points

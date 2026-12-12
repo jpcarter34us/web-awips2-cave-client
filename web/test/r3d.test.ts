@@ -1,5 +1,5 @@
 import test from 'node:test'; import assert from 'node:assert/strict';
-import { FIELD_INFO, alphaOf, apiField, columns, dirSpd, envFrom, findCells, meanMotion, stopColor, stormRelative, trackCells, uvKt, type Cell, beamInfo, beamTo, clipLines, codeAt, codeValue, groundAt, gridProj, homeOrbit, invert, mul, neighbours, pick, rayAt, rayBox, rayZ, section, toScreen, valueCode, viewProj, KE, type Vol, type VolHeader, moveLine, windAt, vwpAt, windDirSpd, type XsLine } from '../src/r3dcalc.ts';
+import { FIELD_INFO, alphaOf, apiField, columns, dirSpd, envFrom, findCells, meanMotion, stopColor, stormRelative, trackCells, uvKt, type Cell, beamInfo, beamTo, clipLines, codeAt, codeValue, groundAt, gridProj, homeOrbit, invert, mul, neighbours, pick, rayAt, rayBox, rayZ, section, toScreen, valueCode, viewProj, KE, type Vol, type VolHeader, moveLine, windAt, vwpAt, windDirSpd, ptypeColor, type XsLine } from '../src/r3dcalc.ts';
 const near = (a: number, b: number, e: number) => assert.ok(Math.abs(a - b) <= e, `${a} vs ${b}`);
 const hdr = (o: Partial<VolHeader> = {}): VolHeader => ({ field: 'REF', name: 'Reflectivity', unit: 'dBZ', lo: -32, step: .5, lat: 35, lon: -97, km: 100, n: 10, nz: 10, ztop: 10000, radars: [], ...o });
 /** A 10 x 10 x 10 grid over 100 km and 10 km: one 50 dBZ cell column at i=5, j=5 from 3 to 6 km, the rest "no echo". */
@@ -147,4 +147,19 @@ test('winds interpolate by height from model levels and the VWP', () => {
   const m = vwpAt(vwp, 4000 * .3048)!; assert.ok(Math.abs(m[0] - 225) < 1e-6);
   assert.ok(Math.abs(vwpAt(vwp, 20000 * .3048 + 200)![1] - 50) < 1e-6);
   assert.equal(vwpAt(vwp, 12000 * .3048), null); // a 15 kft gap: no guess
+});
+test('base reflectivity is the lowest sampled cell of each column', () => {
+  const h: VolHeader = { field: 'REF', name: 'R', unit: 'dBZ', lo: -32, step: .5, lat: 35, lon: -97, km: 2, n: 2, nz: 4, ztop: 4000, radars: [] };
+  const q = new Uint8Array(16), at = (k: number, o: number, c: number) => { q[k * 4 + o] = c; };
+  at(1, 0, valueCode(h, 30)); at(2, 0, valueCode(h, 50)); // echo from 1-2 km
+  at(0, 1, 1); at(1, 1, valueCode(h, 45));                 // clear air at the bottom, echo above
+  const c = columns({ h, q }, null);
+  assert.equal(c.base[0], 30); assert.equal(c.baseZ[0], 1500);
+  assert.ok(Number.isNaN(c.base[1])); assert.equal(c.baseZ[1], 500);
+  assert.ok(Number.isNaN(c.baseZ[2]));
+});
+test('precipitation type colours shade from light to intense per class', () => {
+  const cls: [number, number, number][][] = [[[0, 0, 0], [100, 100, 100], [200, 200, 200]], [[10, 0, 0], [20, 0, 0], [30, 0, 0]]];
+  assert.equal(ptypeColor(0, cls), null); assert.deepEqual(ptypeColor(32, cls), [0, 0, 0]); assert.deepEqual(ptypeColor(63, cls), [200, 200, 200]); assert.deepEqual(ptypeColor(64 + 31, cls), [30, 0, 0]);
+  assert.equal(ptypeColor(7 * 32, cls), null);
 });

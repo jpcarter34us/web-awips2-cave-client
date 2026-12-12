@@ -10,7 +10,7 @@ self.onmessage = (e: MessageEvent<WorkReq>) => {
   try {
     if (r.op === 'cols') {
       const cols = columns({ h: r.h, q: r.q }, r.env), cells = findCells(cols);
-      postMessage({ id: r.id, cols, cells }, { transfer: [cols.comp, cols.top18, cols.top30, cols.top50, cols.vil, cols.mesh].map(a => a.buffer) });
+      postMessage({ id: r.id, cols, cells }, { transfer: [cols.comp, cols.top18, cols.top30, cols.top50, cols.vil, cols.mesh, cols.base, cols.baseZ].map(a => a.buffer) });
     } else {
       const q = stormRelative({ h: r.h, q: r.q }, r.mo);
       postMessage({ id: r.id, q }, { transfer: [q.buffer] });

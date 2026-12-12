@@ -3,10 +3,12 @@
 import { bin, cachedJson, json, q, type Feature } from './api.ts';
 import { cm, cmapBytes, cmapRGBA } from './style.ts';
 import { MAP_STYLES, barb, zlabel } from './resources.ts';
-import { device, field, h, range, select, type Item } from './ui.ts';
+import { device, field, h, prefs, range, select, type Item } from './ui.ts';
+import { ageText, locate, locText, myLoc } from './geoloc.ts';
+import { PTYPES } from './style.ts';
 import { DIST_UNITS, HT_UNITS, M_PER, distUnit, fmtDist, fmtHt, htUnit, type DistUnit, type HtUnit } from './xscalc.ts';
 import { distAz } from './proj.ts';
-import { FIELD_INFO, GROUND, alphaOf, apiField, invert, beamInfo, clipLines, codeValue, columns, dirSpd, envFrom, findCells, groundAt, groundValue, gridProj, homeOrbit, isField, meanMotion, neighbours, pick, rayAt, rayZ, section, stopColor, stormRelative, toScreen, trackCells, uvKt, moveLine, vwpAt, windAt, windDirSpd, D2R, type XsLine, type Cell, type Columns, type Env, type Field, type GroundKind, type Orbit, type Track, type Transfer, type Vol, type VolHeader } from './r3dcalc.ts';
+import { FIELD_INFO, GROUND, alphaOf, apiField, invert, beamInfo, clipLines, codeValue, columns, dirSpd, envFrom, findCells, groundAt, groundValue, gridProj, homeOrbit, isField, meanMotion, neighbours, pick, rayAt, rayZ, section, stopColor, stormRelative, toScreen, trackCells, uvKt, moveLine, isPtype, ptypeColor, vwpAt, windAt, windDirSpd, D2R, type XsLine, type Cell, type Columns, type Env, type Field, type GroundKind, type Orbit, type Track, type Transfer, type Vol, type VolHeader } from './r3dcalc.ts';
 import { analyze, type Lev } from './thermo.ts';
 import { Renderer3D, type Slice } from './r3dgl.ts';
 import type { WorkReq } from './r3dworker.ts';
@@ -31,7 +33,7 @@ export interface Site3 { id: string; name: string; lat: number; lon: number; tdw
 export interface Deps { sites: () => Site3[]; toast: (t: string) => void; homeRadar: () => string; onHover?: (ll: [number, number] | null) => void }
 type Quality = 'low' | 'normal' | 'high';
 const QUAL: Record<Quality, [number, number, string]> = { low: [160, 48, 'Low (fast)'], normal: [224, 64, 'Normal'], high: [320, 80, 'High (slow)'] };
-const MAPS3 = ['states', 'county', 'interstate', 'ushwy', 'cwa', 'lake'];
+const MAPS3 = ['states', 'county', 'interstate', 'ushwy', 'cwa', 'lake', 'city'];
 interface Cfg {
   site: string; field: Field; km: number; ztop: number; quality: Quality; stitch: number; frames: number; render: 'vol' | 'iso' | 'both'; light: boolean; exag: number;
   tf: Partial<Record<Field, { lo: number; hi: number; opacity: number }>>; iso: Partial<Record<Field, number[]>>;
@@ -47,10 +49,12 @@ interface Cfg {
   xsStep: number;
   /** Winds: the model to sample, and where to show them. */
   wind: { model: string; sample: boolean; xs: boolean; vwp: boolean; vwp3d: boolean };
+  /** Show the device's location (as D2D's Use My Location); null follows D2D's setting. */
+  loc: boolean | null;
 }
 const DEF: Cfg = { site: '', field: 'REF', km: 240, ztop: 16000, quality: 'normal', stitch: 2, frames: 6, render: 'both', light: true, exag: 3, tf: {}, iso: {}, cappi: { on: false, km: 3 }, ew: { on: false, km: 0 }, ns: { on: false, km: 0 }, maps: ['states', 'county', 'interstate'], side: true, centre: null, caseTime: null,
   env: { src: 'model', z0: 4000, z20: 7000 }, levels: true, motion: { src: 'track', dir: 240, spd: 30 }, ground: 'none', tracks: true, xsStep: 2,
-  wind: { model: 'RAP13', sample: false, xs: false, vwp: false, vwp3d: false } };
+  wind: { model: 'RAP13', sample: false, xs: false, vwp: false, vwp3d: false }, loc: null };
 /** Phones and small tablets: lighter grids, fewer frames, the panel closed until asked for. */
 const small = () => device.kind === 'phone' || (device.touch && Math.min(innerWidth, innerHeight) < 820);
 function loadCfg(): Cfg { try { const saved = localStorage.getItem('r3d'), c = { ...DEF, ...(saved ? {} : small() ? { quality: 'low', frames: 4, side: false, km: 160 } : {}), ...JSON.parse(saved ?? '{}') } as Cfg; if (!isField(c.field)) c.field = 'REF'; if (!(c.quality in QUAL)) c.quality = 'normal'; if (!(c.ground in GROUND)) c.ground = 'none'; c.env = { ...DEF.env, ...c.env }; c.motion = { ...DEF.motion, ...c.motion }; c.wind = { ...DEF.wind, ...c.wind }; if (!WIND_MODELS.some(m => m[0] === c.wind.model)) c.wind.model = 'RAP13'; return c; } catch { return { ...DEF }; } }
@@ -65,6 +69,7 @@ const MODEL_DAYS = 1.5;
 /** Models whose pressure-level winds the sample and cross section can use. */
 export const WIND_MODELS: [string, string][] = [['RAP13', 'RAP (13 km)'], ['HRRR', 'HRRR'], ['NAM12', 'NAM (12 km)'], ['GFS20', 'GFS (20 km)'], ['RRFS-NA', 'RRFS']];
 interface WindProf { levels: Lev[]; valid: number }
+interface PtGrid { key: string; q: Uint8Array | null; n: number; label: string; err: string }
 interface VwpTime { t: number; levels: { h: number; dir: number; spd: number }[] }
 const hhmm = (ms: number) => { const d = new Date(ms); return `${String(d.getUTCHours()).padStart(2, '0')}${String(d.getUTCMinutes()).padStart(2, '0')}Z`; };
 
@@ -73,9 +78,16 @@ export class Radar3D {
   private frames: Frame[] = []; private idx = -1; private gen = 0; private shown: Vol | null = null; private orbit: Orbit = homeOrbit(240, 16); private looping = false; private loopT = 0; private dirty = true; private fast = false; private fastT = 0;
   private terr: Int16Array | null = null; private terrN = 0; private terrKey = ''; private mapKey = ''; private vp: Float32Array | null = null; private src = ''; private msg = '';
   sampling = false; private hover: [number, number] | null = null; private picking: 'xs' | 'centre' | null = null; private xsA: [number, number] | null = null; private xsLine: XsLine | null = null; private xsDrag: { kind: 'a' | 'b' | 'move'; from: [number, number]; line: XsLine } | null = null; private xsMark: [number, number, number] | null = null;
+  /** The cross section's product: null follows the 3D view. Other products load per frame volume, on demand. */
+  private xsField: Field | null = null; private xsVols = new WeakMap<Vol, Map<Field, Vol | 'wait' | { err: string }>>(); private xsFieldSel: HTMLSelectElement | null = null;
   /** Model profiles by model, place (0.1°) and half hour: the profile, null when there is none, 'wait' while loading. */
   private winds = new Map<string, WindProf | null | 'wait'>(); private windErr = new Map<string, string>();
   private vwps = new Map<string, VwpTime[] | null | 'wait'>();
+  /** Cities in the box (grid km), biggest first. */
+  private cities: { x: number; y: number; name: string }[] = [];
+  /** Model precipitation type on the ground grid, for the frame it was fetched for. */
+  private pt: PtGrid = { key: '', q: null, n: 0, label: '', err: '' }; private pts = new Map<string, PtGrid>();
+  private locAsked = 0;
   private xsEl: HTMLElement; private xsCv: HTMLCanvasElement; private dunit: DistUnit = distUnit(localStorage.getItem('xsDist')); private hunit: HtUnit = htUnit(localStorage.getItem('xsHt'));
   private active = false; private viewed = false; private waiting = false; private refreshT = 0; private anchor: number | null = null; private frameLbl = h('span', { class: 'frame' }); private playBtn: HTMLButtonElement; private sampBtn: HTMLButtonElement; private xsBtn: HTMLButtonElement;
   private model: { env: Env | null; rm: [number, number] | null; label: string } | null = null; private modelKey = ''; private modelErr = '';
@@ -112,7 +124,7 @@ export class Radar3D {
     if (!this.cfg.site) this.cfg.site = this.deps.homeRadar();
     this.fillSites(); this.layout(); if (!this.viewed) { this.viewed = true; requestAnimationFrame(() => this.resetView()); }
     if (o.site || !this.frames.length || this.anchor !== null) this.reload(); else this.redraw();
-    clearInterval(this.refreshT); this.refreshT = window.setInterval(() => void this.refresh(), 30000);
+    clearInterval(this.refreshT); this.refreshT = window.setInterval(() => { void this.refresh(); this.freshLoc(); }, 30000); this.freshLoc();
   }
   hide() { this.active = false; this.setLoop(false); clearInterval(this.refreshT); }
   /** Sites arrived or changed: refill the radar list. */
@@ -205,7 +217,7 @@ export class Radar3D {
   }
   /** Levels or motion changed: redo what depends on them. */
   private envChanged() {
-    const g = this.gen;
+    const g = this.gen; this.xsVols = new WeakMap(); // storm-relative sections follow the motion
     void Promise.all(this.frames.filter(f => f.vol).map(f => this.derive(f, f.vol!, false))).then(() => { if (g !== this.gen) return; this.shown = null; this.groundKey = ''; this.redraw(); if (this.xsLine) this.drawXs(); });
     this.groundKey = ''; this.panel(); this.redraw();
   }
@@ -232,7 +244,14 @@ export class Radar3D {
   private async loadMaps(c: { lat: number; lon: number }) {
     const k = `${c.lat},${c.lon},${this.cfg.km},${this.cfg.maps.join()},${!!this.terr}`; if (k === this.mapKey) return; this.mapKey = k;
     const p = gridProj(c), H = this.cfg.km / 2, sets = [];
+    this.cities = [];
+    if (this.cfg.maps.includes('city')) try {
+      const fs = await cachedJson<Feature[]>('maps/city'); if (k !== this.mapKey) return;
+      this.cities = fs.map(f => ({ f, pop: +(f.p.population || 0), xy: p.fwd(f.r[0][0][0], f.r[0][0][1]) })).filter(o => Math.abs(o.xy[0]) <= H * 1000 && Math.abs(o.xy[1]) <= H * 1000)
+        .sort((a, b) => b.pop - a.pop || +(a.f.p.warngenlev || 9) - +(b.f.p.warngenlev || 9)).slice(0, 3000).map(o => ({ x: o.xy[0] / 1000, y: o.xy[1] / 1000, name: String(o.f.p.name) }));
+    } catch { /* map unavailable */ }
     for (const t of this.cfg.maps) {
+      if (t === 'city') continue;
       try {
         const fs = await cachedJson<Feature[]>('maps/' + t); if (k !== this.mapKey) return; const st = MAP_STYLES[t], hex = st[1];
         sets.push({ segs: fs.flatMap(f => clipLines(f.r, p, H)), color: [parseInt(hex.slice(1, 3), 16), parseInt(hex.slice(3, 5), 16), parseInt(hex.slice(5, 7), 16)] as [number, number, number], alpha: t === 'county' ? .55 : .9 });
@@ -307,7 +326,10 @@ export class Radar3D {
         h('div', { class: 'r3drow' }, chk('South-north', c.ns.on, v => set(() => { c.ns.on = v; })), ns),
         range(-c.km / 2, c.km / 2, 1, c.ns.km, x => { c.ns.km = x; ns.textContent = `${fmtDist(Math.abs(x) * 1000, this.dunit)} ${x < 0 ? 'W' : 'E'}`; this.save(); this.redraw(); }),
         h('span', { class: 'hint' }, 'Cross Section in the toolbar draws a vertical slice between two points you click.')),
-      sec('Maps', ...MAPS3.map(t => chk(MAP_STYLES[t][0], c.maps.includes(t), v => { c.maps = v ? [...c.maps, t] : c.maps.filter(x => x !== t); this.save(); void this.loadMaps(this.centre()); }))),
+      sec('Maps', ...MAPS3.map(t => chk(MAP_STYLES[t][0], c.maps.includes(t), v => { c.maps = v ? [...c.maps, t] : c.maps.filter(x => x !== t); this.save(); void this.loadMaps(this.centre()); })),
+        chk('My location', this.locOn(), v => { c.loc = v; this.save(); if (v) this.freshLoc(true); this.panel(); this.redraw(); }, "The device's location, as D2D's Use My Location (the browser asks first)"),
+        this.locOn() ? h('div', { class: 'btns' }, h('button', { disabled: !myLoc(), title: 'Centre the box on your location with the nearest radar', onclick: () => { const l = myLoc(); if (l) { this.focus(l.lon, l.lat); this.panel(); } } }, 'Centre on me'), h('button', { onclick: () => this.freshLoc(true) }, 'Refresh')) : null,
+        this.locOn() ? h('span', { class: 'hint' }, (() => { const l = myLoc(); return l ? `${locText(l)}, found ${ageText(l.t)}. Sample gives the distance from you.` : 'Finding your location…'; })()) : null),
       sec('Units', field('Distance', select(DIST_UNITS, this.dunit, v => { this.dunit = distUnit(v); localStorage.setItem('xsDist', this.dunit); this.panel(); this.drawXs(); this.redraw(); })),
         field('Height', select(HT_UNITS, this.hunit, v => { this.hunit = htUnit(v); localStorage.setItem('xsHt', this.hunit); this.panel(); this.drawXs(); this.redraw(); }))),
       h('div', { class: 'hint', style: 'padding:6px 8px' }, 'Drag to orbit, right-drag or Shift-drag to pan, wheel or pinch to zoom, double-click to reset. Grids are interpolated between the radar\'s tilts; gaps above the top tilt and below the lowest beam stay empty.'));
@@ -383,17 +405,51 @@ export class Radar3D {
     if (v && v !== this.shown) { this.r.setVolume(v); this.shown = v; if (this.xsLine) this.drawXs(); }
     if (v) { const fi = FIELD_INFO[v.h.field]; this.r.setColormap(cmapBytes(cm(fi.cmap)), fi.min, fi.max); }
     const c = this.cfg, iso = this.isoLevels, mode = (c.render !== 'iso' ? 1 : 0) | (c.render !== 'vol' && iso.length ? 2 : 0);
-    this.groundMap(f?.vol ? f : null); const env = c.levels ? this.env() : null;
+    this.groundMap(f?.vol || isPtype(c.ground) ? f ?? null : null); const env = c.levels ? this.env() : null;
     const p = v ? gridProj(v.h) : gridProj(this.centre());
     const marks = (v?.h.radars ?? []).map(r => { const [x, y] = p.fwd(r.lon, r.lat); return { x: x / 1000, y: y / 1000, zKm: r.h / 1000 }; }).filter(m => Math.abs(m.x) <= c.km / 2 && Math.abs(m.y) <= c.km / 2);
     this.vp = this.r.draw({ orbit: this.orbit, exag: c.exag, transfer: this.tf, mode, iso, isoA: iso.map((_, i) => iso.length === 1 ? .8 : [.28, .55, .9][i + 3 - iso.length]), light: c.light, slices: this.slices(), fast: this.fast, marks, levels: env ? [{ zKm: env.z0 / 1000, rgb: LEVEL_RGB[0] }, { zKm: env.z20 / 1000, rgb: LEVEL_RGB[1] }] : [] });
     this.overlay(v, w, ht, p);
   }
-  /** Upload the ground map for a reflectivity frame (or clear it). */
+  /** Show my location: the 3D setting, else D2D's Use My Location. */
+  private locOn() { return this.cfg.loc ?? prefs.geoHome; }
+  /** Ask the browser for a fresh location now and then (at most every five minutes) while it is shown. */
+  private freshLoc(force = false) {
+    if (!this.locOn()) return; const l = myLoc(); if (!force && ((l && Date.now() - l.t < 300e3) || Date.now() - this.locAsked < 300e3)) return; this.locAsked = Date.now();
+    locate().then(() => { this.redraw(); this.panel(); }, e => { if (force) this.deps.toast((e as Error).message); });
+  }
+  /** "12 mi NNE of you" for a point, or null. */
+  private fromMe(lon: number, lat: number) {
+    const l = this.locOn() ? myLoc() : null; if (!l) return null; const [d, az] = distAz(l.lon, l.lat, lon, lat);
+    if (d < Math.max(l.acc, 500)) return 'at your location';
+    const pts = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW'];
+    return `${fmtDist(d, this.dunit, true)} ${pts[Math.round(((az % 360) + 360) % 360 / 22.5) % 16]} of you`;
+  }
+  /** Model precipitation type for a frame time on the ground grid: fetched once per frame and box. */
+  private ptFor(kind: 'ptRAP13' | 'ptHRRR', t: number) {
+    const model = kind.slice(2), c = this.centre(), n = QUAL[this.cfg.quality][0], key = `${model},${Math.round(t / 900e3)},${c.lat.toFixed(3)},${c.lon.toFixed(3)},${this.cfg.km},${n}`;
+    const hit = this.pts.get(key); if (hit) return this.pt = hit;
+    const e: PtGrid = { key, q: null, n, label: '', err: '' }; this.pts.set(key, e); this.pt = e; if (this.pts.size > 24) this.pts.delete(this.pts.keys().next().value!);
+    if (Date.now() - t > MODEL_DAYS * 864e5) { e.err = 'no model data this old'; return e; }
+    bin('r3d/ptype' + q({ model, t: Math.round(t), lat: c.lat.toFixed(3), lon: c.lon.toFixed(3), km: this.cfg.km, n })).then(({ h: hd, buf, off }) => {
+      const hh = hd as { ref: number; fcst: number; n: number };
+      e.q = new Uint8Array(buf, off, hh.n * hh.n); e.n = hh.n; e.label = `${model} ${hhmm(hh.ref)} +${Math.round(hh.fcst / 3600)}h, valid ${hhmm(hh.ref + hh.fcst * 1000)}`;
+    }, err => { e.err = (err as Error).message.slice(0, 70); }).then(() => { this.groundKey = ''; this.redraw(); });
+    return e;
+  }
+  /** Upload the ground map for a frame (or clear it): radar column products from reflectivity, or a model's precipitation type. */
   private groundMap(f: Frame | null) {
-    const kind = this.cfg.ground, cols = kind !== 'none' && f?.vol?.h.field === 'REF' ? f.cols : undefined, key = cols ? `${f!.t},${kind},${f!.colsKey}` : 'none'; if (key === this.groundKey) return; this.groundKey = key;
+    const kind = this.cfg.ground;
+    if (isPtype(kind)) {
+      const fr = f ?? this.frames[this.idx], pt = fr ? this.ptFor(kind, fr.t) : null, key = pt ? `pt,${pt.key},${!!pt.q}` : 'none'; if (key === this.groundKey) return; this.groundKey = key;
+      if (!pt?.q) { this.r.setGround(null, 2); return; }
+      const n = pt.n, rgba = new Uint8Array(n * n * 4);
+      for (let o = 0; o < n * n; o++) { const col = ptypeColor(pt.q[o], PTYPES.map(p => p[1])); if (col) { rgba[o * 4] = col[0]; rgba[o * 4 + 1] = col[1]; rgba[o * 4 + 2] = col[2]; rgba[o * 4 + 3] = 215; } }
+      this.r.setGround(rgba, n); return;
+    }
+    const cols = kind !== 'none' && f?.vol?.h.field === 'REF' ? f.cols : undefined, key = cols ? `${f!.t},${kind},${f!.colsKey}` : 'none'; if (key === this.groundKey) return; this.groundKey = key;
     if (!cols || kind === 'none') { this.r.setGround(null, 2); return; }
-    const n = cols.n, rgba = new Uint8Array(n * n * 4), refm = kind === 'comp' ? cmapRGBA(cm(FIELD_INFO.REF.cmap)) : null, fi = FIELD_INFO.REF;
+    const n = cols.n, rgba = new Uint8Array(n * n * 4), refm = kind === 'comp' || kind === 'base' ? cmapRGBA(cm(FIELD_INFO.REF.cmap)) : null, fi = FIELD_INFO.REF;
     for (let o = 0; o < n * n; o++) {
       const x = groundValue(cols, kind, o); let c: number[] | null = null;
       if (refm) { if (x >= 5) c = refm[Math.max(0, Math.min(refm.length - 1, Math.floor((x - fi.min) / (fi.max - fi.min) * refm.length)))]; } else c = stopColor(GROUND[kind].stops, x);
@@ -421,6 +477,29 @@ export class Radar3D {
       for (const [i, e] of this.xsLine.entries()) { const s = S([e[0], e[1], top]); if (s) { x.fillStyle = '#ffd24a'; x.fillText(i ? 'B' : 'A', s[0] + 4, s[1]); } }
       for (const hd of this.xsHandles()) { x.fillStyle = hd.kind === 'move' ? 'rgba(255,210,74,.85)' : '#ffd24a'; x.strokeStyle = '#000'; x.beginPath(); if (hd.kind === 'move') x.arc(hd.s[0], hd.s[1], 5, 0, 7); else x.rect(hd.s[0] - 5, hd.s[1] - 5, 10, 10); x.fill(); x.stroke(); }
     }
+    if (this.cities.length && c.maps.includes('city')) {
+      // Biggest places first, no closer than about 70 px on screen, at most 60.
+      const placed: [number, number][] = []; x.textAlign = 'left'; x.textBaseline = 'middle'; x.font = `${w < 520 ? 10 : 11}px system-ui`;
+      for (const ct of this.cities) {
+        const s = S([ct.x, ct.y, this.ground(ct.x, ct.y) / 1000 * c.exag + .02]); if (!s || s[0] < 0 || s[1] < 0 || s[0] > w || s[1] > ht) continue;
+        if (placed.some(q => Math.abs(q[0] - s[0]) < 70 && Math.abs(q[1] - s[1]) < 22)) continue; placed.push(s); if (placed.length > 60) break;
+        x.fillStyle = '#fff'; x.fillRect(s[0] - 1.5, s[1] - 1.5, 3, 3); x.fillStyle = 'rgba(0,0,0,.65)'; x.fillText(ct.name, s[0] + 5.6, s[1] + .6); x.fillStyle = '#e6e6e6'; x.fillText(ct.name, s[0] + 5, s[1]);
+      }
+      x.font = `${w < 520 ? 10 : 11}px ` + getComputedStyle(document.body).getPropertyValue('--mono');
+    }
+    const me = this.locOn() ? myLoc() : null;
+    if (me) {
+      // A pin: a dot on the ground with a stalk up to a label, in D2D's location blue.
+      const [mx, my] = p.fwd(me.lon, me.lat).map(m => m / 1000);
+      if (Math.abs(mx) <= H && Math.abs(my) <= H) {
+        const gz = this.ground(mx, my) / 1000 * c.exag, g0 = S([mx, my, gz + .02]), g1 = S([mx, my, gz + 1.5 * c.exag]);
+        if (g0 && g1) {
+          x.strokeStyle = 'rgba(59,157,255,.9)'; x.lineWidth = 1.5; x.beginPath(); x.moveTo(...g0); x.lineTo(...g1); x.stroke(); x.lineWidth = 1;
+          x.beginPath(); x.arc(g0[0], g0[1], 5, 0, 7); x.fillStyle = '#3b9dff'; x.fill(); x.lineWidth = 2; x.strokeStyle = '#fff'; x.stroke(); x.lineWidth = 1;
+          x.textAlign = 'center'; x.fillStyle = '#7fb8ff'; x.fillText('You', g1[0], g1[1] - 8);
+        }
+      }
+    }
     if (c.wind.vwp3d && v) this.vwpColumn(x, v, S);
     if (this.xsMark) { const m = this.xsMark, s = S([m[0], m[1], m[2] / 1000 * c.exag]), g = S([m[0], m[1], this.ground(m[0], m[1]) / 1000 * c.exag]); if (s && g) { x.strokeStyle = '#fff'; x.setLineDash([3, 3]); x.beginPath(); x.moveTo(...g); x.lineTo(...s); x.stroke(); x.setLineDash([]); x.beginPath(); x.arc(s[0], s[1], 5, 0, 7); x.stroke(); } }
     if (this.xsA && this.picking === 'xs') { const s = S([this.xsA[0], this.xsA[1], this.ground(...this.xsA) / 1000 * c.exag]); if (s) { x.fillStyle = '#ffd24a'; x.beginPath(); x.arc(s[0], s[1], 4, 0, 7); x.fill(); x.fillText('A', s[0] + 6, s[1]); } }
@@ -433,13 +512,14 @@ export class Radar3D {
       if (v.h.radars.length > 1) lines.push([`Merged with ${v.h.radars.slice(1).map(r => `${r.id.toUpperCase()} ${hhmm(r.t)}${r.src === 'edex' ? ' (EDEX)' : r.partial ? ' (in progress)' : ''}`).join(', ')}`, '#c8d0da']);
       if (v.h.field === 'SRV') { const mo = this.motion(), [d, sp] = dirSpd(mo.uv[0] * 1852 / 60000, mo.uv[1] * 1852 / 60000); lines.push([`Storm motion from ${Math.round(d)}° at ${Math.round(sp)} kt (${mo.label})`, '#c8d0da']); }
       const env = this.env(); if (env && (c.levels || c.ground === 'mesh')) lines.push([`0 °C ${fmtHt(env.z0, this.hunit, true)}, −20 °C ${fmtHt(env.z20, this.hunit, true)} (${this.envLabel()})`, '#c8d0da']);
+      const me = this.locOn() ? myLoc() : null; if (me) { const [mx, my] = p.fwd(me.lon, me.lat).map(m => m / 1000); if (Math.abs(mx) > c.km / 2 || Math.abs(my) > c.km / 2) lines.push([`My location is outside the box (${this.fromMe(v.h.lon, v.h.lat)?.replace(' of you', ' from you')} to the centre)`, '#7fb8ff']); }
       const want = this.ids().length; if (v.h.radars.length < want) lines.push([`${want - v.h.radars.length} neighbouring radar${want - v.h.radars.length > 1 ? 's' : ''} had no volume near this time`, '#ffb066']);
     } else lines.push([this.msg || (f?.err ? `No volume: ${f.err}` : f ? 'Loading volume...' : 'No volumes'), this.msg.startsWith('3D Radar:') || f?.err ? '#ffb066' : '#fff']);
     if (f?.err && v) lines.push([`This frame: ${f.err}`, '#ffb066']);
     // Wrap long lines on narrow screens.
     const out: [string, string][] = []; for (const [t, col] of lines) { let cur = ''; for (const wd of t.split(' ')) { const nx = cur ? cur + ' ' + wd : wd; if (cur && x.measureText(nx).width > w - 16) { out.push([cur, col]); cur = wd; } else cur = nx; } out.push([cur, col]); }
     const lh = w < 520 ? 13 : 16; out.forEach(([t, col], i) => { x.fillStyle = col; x.fillText(t, w - 8, 14 + i * lh); });
-    if (v) this.colorBar(x, v.h, w, ht); if (v && this.groundKey !== 'none' && c.ground !== 'none') this.groundBar(x, ht);
+    if (v) this.colorBar(x, v.h, w, ht); if ((v || isPtype(c.ground)) && (this.groundKey !== 'none' || isPtype(c.ground)) && c.ground !== 'none') this.groundBar(x, ht);
     if (this.sampling && this.hover && v) this.readout(x, v, w, ht, p);
     x.shadowBlur = 0;
   }
@@ -471,7 +551,13 @@ export class Radar3D {
     x.lineWidth = 1;
   }
   private groundBar(x: CanvasRenderingContext2D, ht: number) {
-    const k = this.cfg.ground as Exclude<GroundKind, 'none'>, g = GROUND[k]; if (k === 'comp') return; const stops = g.stops, bw = 16, y0 = ht - 60 - stops.length * 16;
+    const k = this.cfg.ground as Exclude<GroundKind, 'none'>, g = GROUND[k]; if (k === 'comp' || k === 'base') return;
+    if (isPtype(k)) {
+      const pt = this.pt, y0 = ht - 60 - PTYPES.slice(0, 6).length * 16; x.textAlign = 'left'; x.fillStyle = pt.err ? '#ffb066' : '#ddd'; x.fillText(pt.err ? `${g.name}: ${pt.err}` : pt.q ? `${g.name}: ${pt.label}` : `${g.name}: loading…`, 10, y0 - 12);
+      PTYPES.slice(0, 6).forEach(([name, cc], i) => { const y = y0 + i * 16; x.fillStyle = `rgb(${cc[1].join(',')})`; x.fillRect(10, y, 16, 14); x.fillStyle = '#ddd'; x.fillText(name, 32, y + 7); });
+      return;
+    }
+    const stops = g.stops, bw = 16, y0 = ht - 60 - stops.length * 16;
     x.textAlign = 'left'; x.fillStyle = '#ddd'; x.fillText(`${g.name} (${g.unit === 'kft' && this.hunit === 'km' ? 'kft' : g.unit})`, 10, y0 - 12);
     stops.forEach(([v, col], i) => { const y = y0 + (stops.length - 1 - i) * 16; x.fillStyle = col; x.fillRect(10, y, bw, 14); x.fillStyle = '#ddd'; x.fillText(`${v}+`, 10 + bw + 6, y + 7); });
   }
@@ -566,7 +652,10 @@ export class Radar3D {
         rows.push(`Column: max ${cols.comp[o].toFixed(0)} dBZ, tops ${ht(cols.top18[o])} (18 dBZ), ${ht(t50)} (50 dBZ)${env && Number.isFinite(t50) ? `, ${t50 > env.z20 ? `${fmtHt(t50 - env.z20, this.hunit)} above` : 'below'} −20 °C` : ''}`);
         rows.push(`VIL ${cols.vil[o].toFixed(0)} kg/m²${Number.isFinite(cols.mesh[o]) ? `, MESH ${(cols.mesh[o] / 25.4).toFixed(2)} in` : ''}`);
       }
+      if (i >= 0 && j >= 0 && i < cols.n && j < cols.n && Number.isFinite(cols.baseZ[o])) rows.push(`Base ${Number.isFinite(cols.base[o]) ? `${cols.base[o].toFixed(0)} dBZ` : 'no echo'} (lowest sample, ${fmtHt(cols.baseZ[o], this.hunit, true)} MSL)`);
     }
+    if (isPtype(this.cfg.ground) && this.pt.q) { const n = this.pt.n, i = Math.floor((hit.x / v.h.km + .5) * n), j = Math.floor((hit.y / v.h.km + .5) * n), pv = i >= 0 && j >= 0 && i < n && j < n ? this.pt.q[j * n + i] : 0; rows.push(`${GROUND[this.cfg.ground].name}: ${pv ? PTYPES[(pv >> 5) - 1]?.[0] ?? '?' : 'none'}`); }
+    const fm = this.fromMe(lon, lat); if (fm) rows.push(fm[0].toUpperCase() + fm.slice(1));
     const wr = this.windRows(lat, lon, hit.zm), first = rows.length + (b ? 1 : 0);
     if (b) rows.push(`${b.id.toUpperCase()} ${fmtDist(b.km * 1000, this.dunit)}, beam ${b.elev.toFixed(1)}°: ${b.below === null ? `below the lowest tilt (${b.above?.toFixed(1)}°)` : b.above === null ? `above the top tilt (${b.below.toFixed(1)}°)` : `between ${b.below.toFixed(1)}° and ${b.above.toFixed(1)}° tilts`}`);
     rows.push(...wr.map(r => r[0]));
@@ -596,12 +685,37 @@ export class Radar3D {
   }
 
   // ------------------------------------------------------------ cross section panel
+  /** The volume the section plots: the 3D view's, or the chosen product for the same frame (null while it loads). */
+  private xsVol(): Vol | null | { err: string } {
+    const base = this.shown, want = this.xsField; if (!base || !want || want === base.h.field) return base;
+    const fr = this.frames.find(f => f.vol === base); if (!fr) return base;
+    let per = this.xsVols.get(base); if (!per) { per = new Map(); this.xsVols.set(base, per); }
+    const hit = per.get(want); if (hit === 'wait') return null; if (hit) return hit;
+    per.set(want, 'wait'); const g = this.gen, c = this.centre(), [n, nz] = QUAL[this.cfg.quality], m = per;
+    void (async () => {
+      try {
+        let v: Vol;
+        // Velocity and storm-relative velocity share the plain velocity codes, which the frame may already hold.
+        const plain = want === 'VEL' && base.h.field === 'SRV' && fr.raw ? fr.raw : want === 'SRV' && base.h.field === 'VEL' ? base.q : null;
+        if (plain) v = { h: { ...base.h, field: 'VEL', name: FIELD_INFO.VEL.name }, q: plain };
+        else {
+          const { h: hd, buf, off } = await bin('r3d/volume' + q({ sites: this.ids().join(','), t: fr.t, field: apiField(want), lat: c.lat.toFixed(3), lon: c.lon.toFixed(3), km: this.cfg.km, n, nz, ztop: this.cfg.ztop }));
+          const vh = hd as VolHeader; v = { h: vh, q: new Uint8Array(buf, off, vh.n * vh.n * vh.nz) };
+        }
+        if (want === 'SRV') { const r = await offload<{ q: Uint8Array }>({ op: 'srv', h: v.h, q: v.q.slice(), mo: this.motion().uv }); v = { h: { ...v.h, field: 'SRV', name: FIELD_INFO.SRV.name }, q: r.q }; }
+        m.set(want, v);
+      } catch (e) { m.set(want, { err: (e as Error).message.slice(0, 80) }); }
+      if (g === this.gen && this.xsLine) this.drawXs();
+    })();
+    return null;
+  }
   private drawXs() {
-    const l = this.xsLine, v = this.shown; if (!l || !v) return; this.xsEl.hidden = false;
+    const l = this.xsLine, base = this.shown; if (!l || !base) return; this.xsEl.hidden = false;
     if (!this.xsEl.firstChild) {
       const b = (t: string, title: string, f: () => void) => h('button', { title, 'aria-label': title, onclick: f }, t);
       const steps = select(['0.5', '1', '2', '5', '10'].map(v => [v, v] as [string, string]), String(this.cfg.xsStep), v => { this.cfg.xsStep = +v; this.save(); }); steps.title = 'Step for moving the line';
-      const ctl = h('div', { class: 'sndctl' }, h('b', {}, '3D cross section'), h('span', { class: 'hint xsinfo' }),
+      this.xsFieldSel = select([], '', v => { this.xsField = v ? v as Field : null; this.drawXs(); }); this.xsFieldSel.title = 'Product for the cross section'; this.xsFieldSel.setAttribute('aria-label', 'Cross-section product');
+      const ctl = h('div', { class: 'sndctl' }, h('b', {}, '3D cross section'), this.xsFieldSel, h('span', { class: 'hint xsinfo' }),
         h('span', { class: 'xsmove' }, b('◀', 'Shift the line left of A→B (Shift+Left)', () => this.nudgeXs({ side: -1 })), b('▶', 'Shift the line right of A→B (Shift+Right)', () => this.nudgeXs({ side: 1 })),
           b('▲', 'Slide toward B (Shift+Up)', () => this.nudgeXs({ along: 1 })), b('▼', 'Slide toward A (Shift+Down)', () => this.nudgeXs({ along: -1 })),
           b('⟲', 'Turn 5° anticlockwise ([)', () => this.nudgeXs({ turn: -5 })), b('⟳', 'Turn 5° clockwise (])', () => this.nudgeXs({ turn: 5 })), steps, h('span', { class: 'hint xsunit' })),
@@ -609,6 +723,10 @@ export class Radar3D {
       const plot = h('div', { class: 'sndplot' }, this.xsCv); this.xsEl.append(ctl, plot);
       this.xsCv.onpointermove = e => { const b = this.xsCv.getBoundingClientRect(); this.xsHover(e.clientX - b.left, e.clientY - b.top); }; this.xsCv.onpointerleave = () => { this.xsMark = null; this.drawXs(); this.redraw(); };
     }
+    const sel = this.xsFieldSel!, same = `Same as 3D (${FIELD_INFO[this.cfg.field].name})`;
+    if (sel.options[0]?.textContent !== same) sel.replaceChildren(h('option', { value: '' }, same), ...(Object.keys(FIELD_INFO) as Field[]).map(f => h('option', { value: f }, FIELD_INFO[f].name)));
+    sel.value = this.xsField ?? '';
+    const got = this.xsVol(), v = got && 'q' in got ? got : base, note = got === null ? `Loading ${FIELD_INFO[this.xsField!].name}…` : got && 'err' in got ? `${FIELD_INFO[this.xsField!].name}: ${got.err}` : '';
     const p = gridProj(v.h), [a, b] = l, len = Math.hypot(b[0] - a[0], b[1] - a[1]) * 1000;
     const [lo1, la1] = p.inv(a[0] * 1000, a[1] * 1000), [lo2, la2] = p.inv(b[0] * 1000, b[1] * 1000), az = distAz(lo1, la1, lo2, la2)[1];
     (this.xsEl.querySelector('.xsunit') as HTMLElement).textContent = this.dunit;
@@ -618,7 +736,7 @@ export class Radar3D {
     const x = cv.getContext('2d')!; x.setTransform(k, 0, 0, k, 0, 0); x.fillStyle = '#000'; x.fillRect(0, 0, w, ht);
     const g = { x0: 56, x1: w - 12, y0: 8, y1: ht - 26 }, cols = Math.max(2, Math.round((g.x1 - g.x0) / 2)), data = section(v, a, b, cols), fi = FIELD_INFO[v.h.field], m = cmapRGBA(cm(fi.cmap)), nz = v.h.nz;
     const cw = (g.x1 - g.x0) / cols, rh = (g.y1 - g.y0) / nz;
-    for (let kk = 0; kk < nz; kk++) for (let i = 0; i < cols; i++) {
+    if (!note) for (let kk = 0; kk < nz; kk++) for (let i = 0; i < cols; i++) {
       const c = data[kk * cols + i]; if (c < 2) continue; const val = codeValue(v.h, c), t = (val - fi.min) / (fi.max - fi.min); if (v.h.field === 'REF' && val < 5) continue;
       const cc = m[Math.max(0, Math.min(m.length - 1, Math.floor(t * m.length)))]; x.fillStyle = `rgb(${cc[0]},${cc[1]},${cc[2]})`; x.fillRect(g.x0 + i * cw, g.y1 - (kk + 1) * rh, cw + .6, rh + .6);
     }
@@ -632,8 +750,9 @@ export class Radar3D {
     const env = this.cfg.levels ? this.env() : null;
     if (env) [env.z0, env.z20].forEach((z, i) => { if (z >= v.h.ztop) return; const y = g.y1 - z / v.h.ztop * (g.y1 - g.y0); x.strokeStyle = LEVEL_CSS[i]; x.setLineDash([6, 4]); x.beginPath(); x.moveTo(g.x0, y); x.lineTo(g.x1, y); x.stroke(); x.setLineDash([]); x.fillStyle = LEVEL_CSS[i]; x.textAlign = 'right'; x.fillText(i ? '−20 °C' : '0 °C', g.x1 - 4, y - 7); });
     this.xsWinds(x, v, g, a, b, len);
+    x.textAlign = 'right'; x.fillStyle = note ? '#ffd24a' : '#ddd'; x.fillText(note || `${v.h.name}${v.h.unit ? ` (${v.h.unit})` : ''}`, g.x1 - 16, g.y0 + 8);
     x.fillStyle = '#ffd24a'; x.textAlign = 'left'; x.fillText('A', g.x0 + 3, g.y0 + 8); x.textAlign = 'right'; x.fillText('B', g.x1 - 3, g.y0 + 8);
-    (this.xsCv as any)._g = { g, len, a, b };
+    (this.xsCv as any)._g = { g, len, a, b, v: note ? null : v };
   }
   /** Model wind barbs at a few columns along the section, and the radar's VWP where the line passes nearest it. North is up. */
   private xsWinds(x: CanvasRenderingContext2D, v: Vol, g: { x0: number; x1: number; y0: number; y1: number }, a: [number, number], b: [number, number], len: number) {
@@ -671,7 +790,7 @@ export class Radar3D {
     notes.forEach((n, i) => { x.fillStyle = n.includes('VWP') ? '#7fe3ff' : '#ffe08a'; x.fillText(n, g.x0 + 18, g.y0 + 22 + i * 14); });
   }
   private xsHover(mx: number, my: number) {
-    this.drawXs(); const st = (this.xsCv as any)._g, v = this.shown; if (!st || !v) return; const { g, len, a, b } = st;
+    this.drawXs(); const st = (this.xsCv as any)._g; if (!st || !st.v) return; const { g, len, a, b } = st, v: Vol = st.v;
     if (mx < g.x0 || mx > g.x1 || my < g.y0 || my > g.y1) { if (this.xsMark) { this.xsMark = null; this.redraw(); } return; } const f = (mx - g.x0) / (g.x1 - g.x0), zm = (g.y1 - my) / (g.y1 - g.y0) * v.h.ztop;
     const px = a[0] + (b[0] - a[0]) * f, py = a[1] + (b[1] - a[1]) * f; this.xsMark = [px, py, zm]; this.redraw(); const c = section(v, [px, py], [px, py], 1)[Math.min(v.h.nz - 1, Math.floor(zm / v.h.ztop * v.h.nz))], fi = FIELD_INFO[v.h.field];
     const [lo, la] = gridProj(v.h).inv(px * 1000, py * 1000), wr = this.cfg.wind.xs || this.cfg.wind.vwp ? this.windRows(la, lo, zm).filter(r => r[1] !== null).map(r => r[0].replace(/ wind:|:/, '')) : [];

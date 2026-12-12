@@ -664,6 +664,36 @@ def build(vols, field, lat0, lon0, km, n, nz, ztop):
     return out
 
 
+def resample(a, glon, glat, lat0, lon0, km, n):
+    """A model field (2D, with its 2D lon and lat) onto the box's n x n ground grid, nearest cell.
+    Model grids here are conformal and smooth, so a cell's neighbours are found by walking the grid from a first guess."""
+    half = km * 500.0
+    c = (np.arange(n) + 0.5) / n * 2 * half - half
+    xx, yy = np.meshgrid(c, c)
+    lon, lat = ae_inverse(xx, yy, lat0, lon0)
+    # Local linear fit of grid index against lon/lat round the box: fine for the few hundred km a box spans.
+    near = np.argmin((glat - lat0) ** 2 + ((glon - lon0) * np.cos(np.radians(lat0))) ** 2)
+    i0, j0 = np.unravel_index(near, glat.shape)
+    i1, j1 = min(i0 + 1, glat.shape[0] - 1), min(j0 + 1, glat.shape[1] - 1)
+    i0, j0 = i1 - 1, j1 - 1
+    # d(lon, lat) per index step in i (rows) and j (columns), inverted to give index per degree.
+    J = np.array([[glon[i1, j0] - glon[i0, j0], glon[i0, j1] - glon[i0, j0]], [glat[i1, j0] - glat[i0, j0], glat[i0, j1] - glat[i0, j0]]])
+    inv = np.linalg.inv(J)
+    di = inv[0, 0] * (lon - glon[i0, j0]) + inv[0, 1] * (lat - glat[i0, j0])
+    dj = inv[1, 0] * (lon - glon[i0, j0]) + inv[1, 1] * (lat - glat[i0, j0])
+    ii, jj = np.rint(i0 + di).astype(int), np.rint(j0 + dj).astype(int)
+    # Two corrective steps with the exact coordinates where the first guess landed.
+    for _ in range(2):
+        ok = (ii >= 0) & (jj >= 0) & (ii < glat.shape[0]) & (jj < glat.shape[1])
+        ic, jc = np.clip(ii, 0, glat.shape[0] - 1), np.clip(jj, 0, glat.shape[1] - 1)
+        ii = np.where(ok, np.rint(ic + inv[0, 0] * (lon - glon[ic, jc]) + inv[0, 1] * (lat - glat[ic, jc])), ii).astype(int)
+        jj = np.where(ok, np.rint(jc + inv[1, 0] * (lon - glon[ic, jc]) + inv[1, 1] * (lat - glat[ic, jc])), jj).astype(int)
+    ok = (ii >= 0) & (jj >= 0) & (ii < glat.shape[0]) & (jj < glat.shape[1])
+    out = np.full((n, n), np.nan, "f4")
+    out[ok] = a[ii[ok], jj[ok]]
+    return out
+
+
 def terrain(lat0, lon0, km, n):
     """Ground height (m) on the same grid, from EDEX's 30 arc-second topography."""
     from shapely.geometry import box
