@@ -180,8 +180,12 @@ menu gains **View in 3D Radar**, which opens the nearest radar centred on the cl
   grid: each cell takes the radar whose beam is nearest it. Low levels near one radar come from that radar, and the
   levels its top tilt cannot reach come from the others. Velocity and spectrum width are never merged, because each
   radar measures motion toward or away from itself.
-- **Products**: reflectivity, velocity, spectrum width, ZDR, CC and KDP. KDP is computed from the differential phase
-  (half the slope over about 2 km where CC > 0.9).
+- **Products**: reflectivity, velocity, storm-relative velocity, spectrum width, ZDR, CC and KDP. KDP is computed from
+  the differential phase (half the slope over about 2 km where CC > 0.9).
+- **Velocity dealiasing**: Level II velocities fold at the radar's Nyquist velocity (about 50 kt on the low tilts), and
+  the archive does not unfold them. The gateway fits the volume's wind profile in 500 m layers with a cost that ignores
+  folding, unfolds each gate toward that profile, then toward its neighbours. Storm-scale winds that differ from the
+  environment by more than the Nyquist velocity, such as the strongest mesocyclones, can still be left folded.
 - **View**: the volume is ray-marched in WebGL2 over EDEX's 30-arc-second terrain, with state, county, interstate and
   other map lines draped on it. The settings panel (☰ Settings) sets:
   - the visible value range and opacity (higher values are more solid; for CC, lower; for velocity, faster);
@@ -195,6 +199,21 @@ menu gains **View in 3D Radar**, which opens the nearest radar centred on the cl
   radar's range and beam elevation, and which tilts the point lies between.
 - **Cross Section** (X): click two points on the ground. A vertical slice appears in the 3D view, and a panel below
   plots distance against height with a hover readout.
+- **Storm tools** (settings panel):
+  - **0 °C and −20 °C levels** are drawn as rings round the box and dashed lines on cross sections. They come from the
+    RAP13 sounding at the box centre. EDEX keeps only recent runs, so for past cases type them in.
+  - **Ground map**: composite reflectivity, 18 dBZ echo top, 50 dBZ echo top, VIL or MESH, draped on the terrain and
+    computed in the browser from the reflectivity grid. Echo tops are interpolated toward the level above. VIL follows
+    Greene and Clark (1972), with reflectivity capped at 56 dBZ. MESH (Maximum Expected Size of Hail) follows Witt et al.
+    (1998) using the two levels.
+  - **Sample** adds the column under the cursor: maximum reflectivity, 18 and 50 dBZ tops, how far the 50 dBZ top
+    reaches above the −20 °C level, VIL and MESH.
+  - **Cell tracks**: cells of 40 dBZ or more in composite reflectivity, split where one area holds several cores, are
+    followed through the loop. The strongest (50 dBZ or VIL 20 kg/m²) show their past path and 15-60 minute
+    extrapolation. A table lists their peak reflectivity, tops, VIL, MESH and motion; click a row to centre on that cell.
+    The tracks are this view's own, not the RPG's STI.
+  - **Storm motion** for storm-relative velocity: from the tracked cells (load reflectivity first; the last motion is
+    remembered), the model's Bunkers right mover, or typed.
 - **Time**: the loop holds the last 1-12 volumes and refreshes every two minutes. When D2D is not on its latest frame,
   the loop ends at D2D's time. **Past case (UTC)** in the settings reviews any date in the Level II archive, which goes
   back to the 1990s.
@@ -229,8 +248,8 @@ fetches those and caches them for a few minutes, so it needs outbound HTTPS to t
 | `web/src/storms.ts`, `stormcalc.ts` | Radar storm tracks (STI): drawing, hover and click; paths and places ahead |
 | `web/src/sites.ts` | Clickable RAOB and WSR-88D site layers |
 | `web/src/warngen.ts` | Practice WarnGen. Text only; nothing can be transmitted |
-| `server/level2.py`, `server/test_level2.py` | 3D Radar: Level II archive, decoder, KDP, 3D gridding, EDEX tilt fallback, terrain; tests |
-| `web/src/radar3d.ts`, `r3dgl.ts`, `r3dcalc.ts` | 3D Radar perspective: UI and loop, WebGL ray-marcher, camera and sampling maths |
+| `server/level2.py`, `server/test_level2.py` | 3D Radar: Level II archive, decoder, KDP, velocity dealiasing, 3D gridding, EDEX tilt fallback, terrain; tests |
+| `web/src/radar3d.ts`, `r3dgl.ts`, `r3dcalc.ts` | 3D Radar perspective: UI and loop, WebGL ray-marcher, camera and sampling maths, storm tools (tops, VIL, MESH, cell tracking, storm-relative velocity) |
 
 ## EDEX behaviour worth knowing (checked 2026-11-25)
 

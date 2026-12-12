@@ -123,5 +123,35 @@ class Grid(unittest.TestCase):
         self.assertTrue(np.allclose(mid, 1.0, atol=0.06), mid)   # 2 deg/km of phase is 1 deg/km KDP
 
 
+class Dealias(unittest.TestCase):
+    def test_unfolds_a_strong_wind_profile(self):
+        # Wind from the southwest, 20 kt at the ground rising to 110 kt at 9 km; Nyquist 50 kt at low tilts.
+        az = np.arange(360.0)
+        sweeps, truth = [], []
+        for el, nyq in [(0.5, 50.0), (1.5, 50.0), (3.0, 50.0), (6.0, 50.0), (10.0, 64.0), (15.0, 69.0)]:
+            r = 2125 + np.arange(400) * 250.0
+            h = L.beam_height(r, el)
+            spd = np.clip(20 + h / 100, 20, 110)
+            u, v = spd * math.sin(math.radians(45)), spd * math.cos(math.radians(45))
+            true = (np.sin(np.radians(az))[:, None] * u + np.cos(np.radians(az))[:, None] * v) * math.cos(math.radians(el))
+            folded = (true + nyq) % (2 * nyq) - nyq
+            raw = np.round((folded + 130) / 0.5).astype(np.uint16) + 2
+            raw[:, 300:] = 0   # no echo far out
+            sweeps.append(L.Sweep(el, 0, az.astype("f4"), {"VEL": L.Moment(raw, 0.5, -131.0, 2125.0, 250.0)}, 1.0, nyq))
+            truth.append(true)
+        self.assertTrue(L.dealias(sweeps))
+        for sw, true in zip(sweeps, truth):
+            got = L._vel(sw)
+            ok = np.isfinite(got)
+            self.assertGreater(ok.mean(), 0.7)
+            bad = np.abs(got[ok] - true[ok]) > 1.0
+            self.assertLess(bad.mean(), 0.01, f"{sw.elev}: {bad.mean():.3f} of gates left folded")
+            self.assertTrue(np.all(np.isneginf(got[:, 300:])))
+
+    def test_without_nyquist_nothing_changes(self):
+        sw = L.Sweep(0.5, 0, np.arange(360.0, dtype="f4"), {"VEL": L.Moment(np.full((360, 10), 100, np.uint16), 0.5, -64.0, 0.0, 250.0)}, 1.0, 0.0)
+        self.assertFalse(L.dealias([sw]))
+
+
 if __name__ == "__main__":
     unittest.main()

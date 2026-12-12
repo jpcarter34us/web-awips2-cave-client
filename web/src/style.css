@@ -70,3 +70,9 @@ button,select,input,textarea{font:inherit;color:inherit}:focus-visible{outline:2
 .r3dxs{height:34%;min-height:150px;display:flex;flex-direction:column;border-top:1px solid #5b5f66;background:var(--bg)}.r3dxs[hidden]{display:none}.r3dxs .sndctl{padding:4px 8px;gap:10px}.r3dxs .sndplot{flex:1}.r3dxs canvas{position:absolute;inset:0}
 .r3d .toolbar .frame{min-width:260px}
 @media(max-width:700px){.r3dwork{grid-template-columns:1fr}.r3dside{position:absolute;right:0;top:0;bottom:0;z-index:4;width:min(270px,85vw)}.r3dwork{position:relative}}
+.r3dcells table { width: 100%; border-collapse: collapse; font: 11px var(--mono); margin-top: 4px; }
+.r3dcells th { text-align: right; color: var(--muted, #9aa3ad); font-weight: normal; padding: 1px 3px; }
+.r3dcells td { text-align: right; padding: 1px 3px; }
+.r3dcells th:first-child, .r3dcells td:first-child { text-align: left; }
+.r3dcells tbody tr { cursor: pointer; }
+.r3dcells tbody tr:hover { background: rgba(255, 255, 255, .08); }

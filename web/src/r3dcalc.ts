@@ -3,7 +3,7 @@ import { azimuthal, distAz, type Proj } from './proj.ts';
 
 /** Earth radius the gateway grids with (sphere), and the 4/3 radius for beam paths. */
 export const RE = 6371000, KE = RE * 4 / 3;
-export type Field = 'REF' | 'VEL' | 'SW' | 'ZDR' | 'RHO' | 'KDP';
+export type Field = 'REF' | 'VEL' | 'SRV' | 'SW' | 'ZDR' | 'RHO' | 'KDP';
 /** How opacity follows the value: higher is more solid (up), lower (down), or by magnitude (abs, velocity). */
 export type Ramp = 'up' | 'down' | 'abs';
 export interface FieldInfo { name: string; short: string; cmap: string; min: number; max: number; ramp: Ramp; lo: number; hi: number; iso: number[]; single?: boolean; neutral: number; dec: number }
@@ -11,12 +11,15 @@ export interface FieldInfo { name: string; short: string; cmap: string; min: num
 export const FIELD_INFO: Record<Field, FieldInfo> = {
   REF: { name: 'Reflectivity', short: 'Z', cmap: 'Radar/8 bit Refl', min: -32, max: 95.5, ramp: 'up', lo: 20, hi: 70, iso: [30, 50, 60], neutral: -32, dec: 1 },
   VEL: { name: 'Velocity', short: 'V', cmap: 'Radar/8 bit Vel', min: -123.5, max: 123.5, ramp: 'abs', lo: 35, hi: 100, iso: [50], single: true, neutral: 0, dec: 0 },
+  SRV: { name: 'Storm-Relative Velocity', short: 'SRV', cmap: 'Radar/8 bit Vel', min: -123.5, max: 123.5, ramp: 'abs', lo: 30, hi: 90, iso: [40], single: true, neutral: 0, dec: 0 },
   SW: { name: 'Spectrum Width', short: 'SW', cmap: 'Radar/Spectrum Width', min: 0, max: 60, ramp: 'up', lo: 15, hi: 50, iso: [25], single: true, neutral: 0, dec: 1 },
   ZDR: { name: 'Differential Reflectivity', short: 'ZDR', cmap: 'Radar/DualPol/Differential Refl', min: -8, max: 8, ramp: 'up', lo: 2, hi: 6, iso: [3], neutral: 0, dec: 2 },
   RHO: { name: 'Correlation Coefficient', short: 'CC', cmap: 'Radar/DualPol/Correlation Coeff', min: .2, max: 1.05, ramp: 'down', lo: .2, hi: .85, iso: [.8], neutral: 1, dec: 3 },
   KDP: { name: 'Specific Differential Phase', short: 'KDP', cmap: 'Radar/DualPol/Spec Differential Phase', min: -2, max: 10.75, ramp: 'up', lo: 1, hi: 6, iso: [2], neutral: 0, dec: 2 },
 };
 export const isField = (v: unknown): v is Field => typeof v === 'string' && v in FIELD_INFO;
+/** The field the gateway grids: storm-relative velocity is made here from velocity. */
+export const apiField = (f: Field): Exclude<Field, 'SRV'> => f === 'SRV' ? 'VEL' : f;
 
 export interface VolRadar { id: string; lat: number; lon: number; h: number; t: number; src: 'l2' | 'edex'; vcp: number; elevs: number[] }
 export interface VolHeader { field: Field; name: string; unit: string; lo: number; step: number; lat: number; lon: number; km: number; n: number; nz: number; ztop: number; radars: VolRadar[] }
@@ -238,4 +241,158 @@ export function groundAt(t: Int16Array, n: number, km: number, xk: number, yk: n
   const u = Math.max(0, Math.min(1, fx - i)), w = Math.max(0, Math.min(1, fy - j));
   const a = t[j * n + i], b = t[j * n + i + 1], c = t[(j + 1) * n + i], d = t[(j + 1) * n + i + 1];
   return (a * (1 - u) + b * u) * (1 - w) + (c * (1 - u) + d * u) * w;
+}
+
+// ------------------------------------------------------------ storm tools
+/** Heights (m MSL) of the 0 °C and −20 °C levels: the hail growth zone. */
+export interface Env { z0: number; z20: number }
+/**
+ * The 0 °C and −20 °C heights from a sounding (levels bottom up, z m MSL, t °C): the highest 0 °C crossing
+ * (above any warm nose) and the first −20 °C crossing above it, interpolated between levels.
+ */
+export function envFrom(levels: { z: number; t: number }[]): Env | null {
+  const L = levels.filter(l => Number.isFinite(l.z) && Number.isFinite(l.t)).sort((a, b) => a.z - b.z);
+  const cross = (a: { z: number; t: number }, b: { z: number; t: number }, T: number) => a.z + (b.z - a.z) * (a.t - T) / (a.t - b.t);
+  let z0: number | null = null;
+  for (let i = L.length - 1; i > 0; i--) if (L[i - 1].t >= 0 && L[i].t < 0) { z0 = cross(L[i - 1], L[i], 0); break; }
+  if (z0 === null) { if (L.length && L[0].t < 0) z0 = L[0].z; else return null; }
+  for (let i = 1; i < L.length; i++) if (L[i].z > z0 && L[i - 1].t > -20 && L[i].t <= -20) return { z0, z20: cross(L[i - 1], L[i], -20) };
+  return null;
+}
+
+/** Per column of a reflectivity grid (index j * n + i); NaN where there is nothing. Heights m MSL. */
+export interface Columns { n: number; km: number; comp: Float32Array; top18: Float32Array; top30: Float32Array; top50: Float32Array; vil: Float32Array; mesh: Float32Array }
+/** Witt et al. (1998) hail kinetic energy weight between 40 and 50 dBZ. */
+const wz = (d: number) => d <= 40 ? 0 : d >= 50 ? 1 : (d - 40) / 10;
+/**
+ * Column products from a reflectivity grid: composite (max) reflectivity; echo tops at 18, 30 and 50 dBZ
+ * (interpolated toward the cell above, so not stuck to grid levels); VIL (kg/m², Greene and Clark 1972,
+ * reflectivity capped at 56 dBZ); and, with the freezing levels, MESH (mm, Witt et al. 1998).
+ */
+export function columns(v: Vol, env: Env | null): Columns {
+  const { n, nz, ztop, km } = v.h, dz = ztop / nz, N = n * n, val = (c: number) => codeValue(v.h, c);
+  const mk = () => new Float32Array(N).fill(NaN), comp = mk(), top18 = mk(), top30 = mk(), top50 = mk(), vil = mk(), mesh = mk();
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+    const o = j * n + i; let mx = -Infinity, vl = 0, shi = 0, any = false; const tops = [NaN, NaN, NaN], thr = [18, 30, 50];
+    for (let k = 0; k < nz; k++) {
+      const c = v.q[k * N + o]; if (c < 2) continue; const d = val(c); any = true; if (d > mx) mx = d;
+      const zc = (k + .5) * dz;
+      if (d > 0) vl += 3.44e-6 * Math.pow(Math.pow(10, Math.min(d, 56) / 10), 4 / 7) * dz;
+      if (env && d >= 40) { const wt = zc <= env.z0 ? 0 : zc >= env.z20 ? 1 : (zc - env.z0) / (env.z20 - env.z0); shi += wt * 5e-6 * Math.pow(10, .084 * d) * wz(d) * dz; }
+      for (let t = 0; t < 3; t++) if (d >= thr[t]) {
+        const ca = k + 1 < nz ? v.q[(k + 1) * N + o] : 0, above = ca >= 2 ? val(ca) : ca === 1 ? -15 : NaN;
+        const f = Number.isFinite(above) && above < thr[t] ? Math.min(1, Math.max(0, (d - thr[t]) / (d - above))) : 0;
+        tops[t] = zc + f * dz;
+      }
+    }
+    if (!any) continue;
+    comp[o] = mx; top18[o] = tops[0]; top30[o] = tops[1]; top50[o] = tops[2]; vil[o] = vl;
+    if (env) mesh[o] = 2.54 * Math.sqrt(.1 * shi);
+  }
+  return { n, km, comp, top18, top30, top50, vil, mesh };
+}
+
+/** A storm cell: centre (grid km), size and its strongest column values. */
+export interface Cell { x: number; y: number; area: number; maxZ: number; top: number; top50: number; vil: number; mesh: number }
+/**
+ * Cells in composite reflectivity: areas of at least `minKm2` at `thr` dBZ or more, like SCIT split at
+ * 5 dBZ steps up to 60 dBZ where one area holds several cores. Centres weight by reflectivity (mm⁶/m³).
+ */
+export function findCells(col: Columns, thr = 40, minKm2 = 8): Cell[] {
+  const { n, km, comp } = col, ca = (km / n) ** 2, out: Cell[] = [];
+  const label = (mask: (o: number) => boolean, within: number[] | null): number[][] => {
+    const seen = new Uint8Array(n * n), groups: number[][] = [], pool = within ?? Array.from({ length: n * n }, (_, o) => o), inPool = within ? new Uint8Array(n * n) : null;
+    if (inPool) for (const o of within!) inPool[o] = 1;
+    for (const s of pool) {
+      if (seen[s] || !mask(s)) continue; const g: number[] = [], st = [s]; seen[s] = 1;
+      while (st.length) { const o = st.pop()!; g.push(o); const i = o % n, j = (o - i) / n;
+        for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) { const a = i + di, b = j + dj; if (a < 0 || b < 0 || a >= n || b >= n) continue; const q = b * n + a; if (!seen[q] && (!inPool || inPool[q]) && mask(q)) { seen[q] = 1; st.push(q); } } }
+      if (g.length * ca >= minKm2) groups.push(g);
+    }
+    return groups;
+  };
+  const split = (g: number[], t: number) => {
+    // Look for separate cores at higher thresholds; one core (or none) keeps the whole area as one cell.
+    if (g.length * ca >= 2 * minKm2) for (let u = t + 5; u <= 60; u += 5) { const subs = label(o => comp[o] >= u, g); if (subs.length > 1) { for (const s of subs) split(s, u); return; } if (!subs.length) break; }
+    let w = 0, sx = 0, sy = 0; const c: Cell = { x: 0, y: 0, area: g.length * ca, maxZ: -Infinity, top: NaN, top50: NaN, vil: 0, mesh: NaN };
+    const mx = (a: number, b: number) => Number.isFinite(b) && !(a >= b) ? b : a;
+    for (const o of g) { const i = o % n, j = (o - i) / n, z = Math.pow(10, comp[o] / 10); w += z; sx += z * ((i + .5) / n - .5) * km; sy += z * ((j + .5) / n - .5) * km;
+      c.maxZ = Math.max(c.maxZ, comp[o]); c.top = mx(c.top, col.top18[o]); c.top50 = mx(c.top50, col.top50[o]); c.vil = Math.max(c.vil, col.vil[o] || 0); c.mesh = mx(c.mesh, col.mesh[o]); }
+    c.x = sx / w; c.y = sy / w; out.push(c);
+  };
+  for (const g of label(o => comp[o] >= thr, null)) split(g, thr);
+  return out;
+}
+
+/** A tracked storm: its positions (grid km) by time (ms), newest last, and motion (km per minute east, north). */
+export interface Track { id: string; pts: { t: number; x: number; y: number; cell: Cell }[]; u: number; v: number }
+const ID = (k: number) => String.fromCharCode(65 + Math.floor(k / 10) % 26) + (k % 10);
+/** Least-squares motion over the last four positions (km/min); 0 with a single position. */
+function motion(pts: Track['pts']): [number, number] {
+  const p = pts.slice(-4); if (p.length < 2) return [0, 0];
+  const tm = p.reduce((s, q) => s + q.t, 0) / p.length, xm = p.reduce((s, q) => s + q.x, 0) / p.length, ym = p.reduce((s, q) => s + q.y, 0) / p.length;
+  let st = 0, sx = 0, sy = 0; for (const q of p) { const dt = (q.t - tm) / 60000; st += dt * dt; sx += dt * (q.x - xm); sy += dt * (q.y - ym); }
+  return st ? [sx / st, sy / st] : [0, 0];
+}
+/**
+ * Track cells through time (frames oldest first): each track's next position is predicted from its motion and
+ * matched to the nearest unclaimed cell within 5 km plus 1 km per minute since (2 km per minute, about 65 kt,
+ * for a track with no motion yet), closest pairs first. Unmatched cells start new tracks; tracks unseen for over
+ * two frames end.
+ */
+export function trackCells(frames: { t: number; cells: Cell[] }[]): Track[] {
+  const all: Track[] = []; let live: Track[] = [], next = 0;
+  for (const f of frames) {
+    const taken = new Set<number>(), cand: { tr: Track; c: number; d: number }[] = [];
+    for (const tr of live) { const last = tr.pts[tr.pts.length - 1], dt = (f.t - last.t) / 60000, px = last.x + tr.u * dt, py = last.y + tr.v * dt, lim = 5 + 2 * Math.max(0, dt) * (tr.pts.length > 1 ? .5 : 1);
+      f.cells.forEach((c, i) => { const d = Math.hypot(c.x - px, c.y - py); if (d <= lim) cand.push({ tr, c: i, d }); }); }
+    cand.sort((a, b) => a.d - b.d); const used = new Set<Track>();
+    for (const m of cand) { if (used.has(m.tr) || taken.has(m.c)) continue; used.add(m.tr); taken.add(m.c); const c = f.cells[m.c]; m.tr.pts.push({ t: f.t, x: c.x, y: c.y, cell: c }); [m.tr.u, m.tr.v] = motion(m.tr.pts); }
+    live = live.filter(tr => used.has(tr) || (f.t - tr.pts[tr.pts.length - 1].t) < 2.5 * frameGap(frames));
+    f.cells.forEach((c, i) => { if (taken.has(i)) return; const tr: Track = { id: ID(next++), pts: [{ t: f.t, x: c.x, y: c.y, cell: c }], u: 0, v: 0 }; all.push(tr); live.push(tr); });
+  }
+  return all;
+}
+function frameGap(f: { t: number }[]) { if (f.length < 2) return 6 * 60000; return (f[f.length - 1].t - f[0].t) / (f.length - 1); }
+/** Mean motion of the tracks seen at time t with at least three positions, weighted by VIL (km/min east, north), or null. */
+export function meanMotion(tracks: Track[], t: number): [number, number] | null {
+  let w = 0, u = 0, v = 0;
+  for (const tr of tracks) { const l = tr.pts[tr.pts.length - 1]; if (l.t !== t || tr.pts.length < 3) continue; const k = Math.max(1, l.cell.vil); w += k; u += k * tr.u; v += k * tr.v; }
+  return w ? [u / w, v / w] : null;
+}
+/** km/min east, north to the direction the storm comes from (deg) and kt, as STI gives it. */
+export function dirSpd(u: number, v: number): [number, number] { return [(Math.atan2(-u, -v) / D2R + 360) % 360, Math.hypot(u, v) * 60000 / 1852]; }
+/** Direction it comes from (deg) and kt to knots east, north. */
+export const uvKt = (dir: number, kt: number): [number, number] => [-kt * Math.sin(dir * D2R), -kt * Math.cos(dir * D2R)];
+
+/**
+ * Storm-relative velocity: each cell's velocity less the storm motion's component along the beam from the radar
+ * (positive away). Motion in kt east, north; returns new codes on the same scale.
+ */
+export function stormRelative(v: Vol, mo: [number, number]): Uint8Array {
+  const { n, nz, km } = v.h, r = v.h.radars[0], N = n * n, out = new Uint8Array(v.q.length); if (!r) return out.fill(0);
+  const [rx, ry] = gridProj(v.h).fwd(r.lon, r.lat), shift = new Float32Array(N);
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) { const ex = ((i + .5) / n - .5) * km * 1000 - rx, ey = ((j + .5) / n - .5) * km * 1000 - ry, l = Math.hypot(ex, ey) || 1; shift[j * n + i] = (mo[0] * ex + mo[1] * ey) / l; }
+  for (let k = 0; k < nz; k++) for (let o = 0; o < N; o++) { const c = v.q[k * N + o]; out[k * N + o] = c < 2 ? c : valueCode(v.h, codeValue(v.h, c) - shift[o]); }
+  return out;
+}
+
+/** Colour stops for the ground maps of column products. */
+export type GroundKind = 'none' | 'comp' | 'top18' | 'top50' | 'vil' | 'mesh';
+export const GROUND: Record<Exclude<GroundKind, 'none'>, { name: string; unit: string; stops: [number, string][] }> = {
+  comp: { name: 'Composite reflectivity', unit: 'dBZ', stops: [] },
+  top18: { name: 'Echo top (18 dBZ)', unit: 'kft', stops: [[5, '#4a4a4a'], [15, '#2a6fdb'], [25, '#18a558'], [35, '#e8d82a'], [45, '#f08a24'], [55, '#e0302e'], [65, '#c040c8'], [75, '#ffffff']] },
+  top50: { name: '50 dBZ echo top', unit: 'kft', stops: [[5, '#2a6fdb'], [15, '#18a558'], [25, '#e8d82a'], [35, '#f08a24'], [45, '#e0302e'], [55, '#c040c8'], [65, '#ffffff']] },
+  vil: { name: 'VIL', unit: 'kg/m²', stops: [[1, '#4a4a4a'], [10, '#2a6fdb'], [20, '#18a558'], [30, '#e8d82a'], [45, '#f08a24'], [60, '#e0302e'], [70, '#c040c8'], [80, '#ffffff']] },
+  mesh: { name: 'MESH (hail size)', unit: 'in', stops: [[.25, '#18a558'], [.75, '#e8d82a'], [1, '#f08a24'], [1.5, '#e0302e'], [2, '#c040c8'], [2.75, '#8a4be0'], [4, '#ffffff']] },
+};
+/** A ground map value in its display unit (kft for tops, inches for MESH). */
+export function groundValue(col: Columns, k: Exclude<GroundKind, 'none'>, o: number): number {
+  const x = k === 'comp' ? col.comp[o] : k === 'top18' ? col.top18[o] : k === 'top50' ? col.top50[o] : k === 'vil' ? col.vil[o] : col.mesh[o];
+  return k === 'top18' || k === 'top50' ? x / 304.8 : k === 'mesh' ? x / 25.4 : x;
+}
+/** Stepped colour from stops; null below the first. */
+export function stopColor(stops: [number, string][], x: number): [number, number, number] | null {
+  if (!(x >= stops[0][0])) return null; let s = stops[0][1]; for (const [v, c] of stops) if (x >= v) s = c;
+  return [parseInt(s.slice(1, 3), 16), parseInt(s.slice(3, 5), 16), parseInt(s.slice(5, 7), 16)];
 }

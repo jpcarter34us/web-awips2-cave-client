@@ -45,13 +45,15 @@ void main(){
   }
   if(acc.a<.004) discard; o=acc; }`;
 const MESH_VS = `#version 300 es
-layout(location=0) in vec3 p; layout(location=1) in vec3 n; uniform mat4 vp; uniform float exag, lift; out vec3 nn; out float hm;
-void main(){ nn=normalize(vec3(n.xy, n.z*exag)); hm=p.z; gl_Position=vp*vec4(p.xy,p.z*exag+lift,1.); }`;
+layout(location=0) in vec3 p; layout(location=1) in vec3 n; uniform mat4 vp; uniform float exag, lift; out vec3 nn; out float hm; out vec2 xy;
+void main(){ nn=normalize(vec3(n.xy, n.z*exag)); hm=p.z; xy=p.xy; gl_Position=vp*vec4(p.xy,p.z*exag+lift,1.); }`;
 const TERR_FS = `#version 300 es
-precision highp float; in vec3 nn; in float hm; out vec4 o;
+precision highp float; in vec3 nn; in float hm; in vec2 xy; out vec4 o; uniform sampler2D gnd; uniform int useG; uniform float km;
 void main(){ vec3 L=normalize(vec3(-.45,-.6,.66)); float k=clamp(hm/2.6,0.,1.);
   vec3 base=mix(vec3(.13,.17,.12),vec3(.3,.27,.2),smoothstep(0.,.6,k)); base=mix(base,vec3(.42,.42,.42),smoothstep(.6,1.,k));
-  o=vec4(base*(.45+.75*max(0.,dot(normalize(nn),L))),1.); }`;
+  float lit=.45+.75*max(0.,dot(normalize(nn),L)); base*=lit;
+  if(useG==1){ vec4 c=texture(gnd, xy/km+.5); base=mix(base, c.rgb*(.55+.45*lit), c.a); }
+  o=vec4(base,1.); }`;
 const LINE_VS = `#version 300 es
 layout(location=0) in vec3 p; uniform mat4 vp; uniform float exag, lift; void main(){ gl_Position=vp*vec4(p.xy,p.z*exag+lift,1.); }`;
 const LINE_FS = `#version 300 es
@@ -66,19 +68,22 @@ void main(){ vec2 s=texture(vol,(wp-blo)/(bhi-blo)).rg; if(s.g<.5) discard; floa
 
 export interface Slice { kind: 'z' | 'x' | 'y' | 'line'; at?: number; a?: [number, number]; b?: [number, number] }
 export interface LineSet { segs: number[][]; color: [number, number, number]; alpha: number }
-export interface DrawOpts { orbit: Orbit; exag: number; transfer: Transfer; mode: number; iso: number[]; isoA: number[]; light: boolean; slices: Slice[]; fast: boolean; marks: { x: number; y: number; zKm: number }[] }
+export interface DrawOpts { orbit: Orbit; exag: number; transfer: Transfer; mode: number; iso: number[]; isoA: number[]; light: boolean; slices: Slice[]; fast: boolean; marks: { x: number; y: number; zKm: number }[];
+  /** Rings round the box at heights (km MSL), e.g. the 0 °C and −20 °C levels. */
+  levels?: { zKm: number; rgb: [number, number, number] }[]; }
 
 export class Renderer3D {
   g: WebGL2RenderingContext; private p: Record<string, WebGLProgram> = {}; private u = new Map<string, WebGLUniformLocation | null>();
   private quad: WebGLVertexArrayObject; private volTex: WebGLTexture | null = null; private lut: WebGLTexture; private fbo: WebGLFramebuffer; private col: WebGLTexture; private dep: WebGLTexture; private fw = 0; private fh = 0;
   private terr: { vao: WebGLVertexArrayObject; n: number; bufs: WebGLBuffer[] } | null = null; private lines: { vao: WebGLVertexArrayObject; n: number; buf: WebGLBuffer; color: number[]; alpha: number }[] = [];
+  private gnd: WebGLTexture; private hasG = false;
   private dyn: { vao: WebGLVertexArrayObject; buf: WebGLBuffer }; vol: Vol | null = null; cmin = 0; cmax = 1; private texel: V3 = [0, 0, 0];
   constructor(public canvas: HTMLCanvasElement) {
     const g = canvas.getContext('webgl2', { antialias: true, alpha: false, preserveDrawingBuffer: true }); if (!g) throw new Error('WebGL2 is required for 3D Radar'); this.g = g;
     this.p.copy = this.prog(QUAD_VS, COPY_FS); this.p.vol = this.prog(QUAD_VS, VOL_FS); this.p.terr = this.prog(MESH_VS, TERR_FS); this.p.line = this.prog(LINE_VS, LINE_FS); this.p.slice = this.prog(SLICE_VS, SLICE_FS);
     this.quad = g.createVertexArray()!; g.bindVertexArray(this.quad); const b = g.createBuffer(); g.bindBuffer(g.ARRAY_BUFFER, b); g.bufferData(g.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), g.STATIC_DRAW); g.enableVertexAttribArray(0); g.vertexAttribPointer(0, 2, g.FLOAT, false, 0, 0);
     this.dyn = { vao: g.createVertexArray()!, buf: g.createBuffer()! }; g.bindVertexArray(this.dyn.vao); g.bindBuffer(g.ARRAY_BUFFER, this.dyn.buf); g.enableVertexAttribArray(0); g.vertexAttribPointer(0, 3, g.FLOAT, false, 0, 0); g.bindVertexArray(null);
-    this.lut = g.createTexture()!; this.col = g.createTexture()!; this.dep = g.createTexture()!; this.fbo = g.createFramebuffer()!;
+    this.lut = g.createTexture()!; this.gnd = g.createTexture()!; this.col = g.createTexture()!; this.dep = g.createTexture()!; this.fbo = g.createFramebuffer()!;
   }
   private prog(v: string, f: string) {
     const g = this.g, p = g.createProgram()!;
@@ -102,6 +107,12 @@ export class Renderer3D {
     const g = this.g; g.bindTexture(g.TEXTURE_2D, this.lut); g.texImage2D(g.TEXTURE_2D, 0, g.RGBA8, 256, 1, 0, g.RGBA, g.UNSIGNED_BYTE, bytes);
     for (const [k, val] of [[g.TEXTURE_MIN_FILTER, g.NEAREST], [g.TEXTURE_MAG_FILTER, g.NEAREST], [g.TEXTURE_WRAP_S, g.CLAMP_TO_EDGE], [g.TEXTURE_WRAP_T, g.CLAMP_TO_EDGE]]) g.texParameteri(g.TEXTURE_2D, k, val);
     this.cmin = min; this.cmax = max;
+  }
+  /** A ground map (n x n RGBA, row 0 south) draped on the terrain, or null for none. */
+  setGround(rgba: Uint8Array | null, n: number) {
+    const g = this.g; this.hasG = !!rgba; if (!rgba) return;
+    g.bindTexture(g.TEXTURE_2D, this.gnd); g.pixelStorei(g.UNPACK_ALIGNMENT, 1); g.texImage2D(g.TEXTURE_2D, 0, g.RGBA8, n, n, 0, g.RGBA, g.UNSIGNED_BYTE, rgba);
+    for (const [k, val] of [[g.TEXTURE_MIN_FILTER, g.NEAREST], [g.TEXTURE_MAG_FILTER, g.NEAREST], [g.TEXTURE_WRAP_S, g.CLAMP_TO_EDGE], [g.TEXTURE_WRAP_T, g.CLAMP_TO_EDGE]]) g.texParameteri(g.TEXTURE_2D, k, val);
   }
   /** Terrain heights (m) on an n x n grid over a box km wide; null for a flat dark ground. */
   setTerrain(t: Int16Array | null, n: number, km: number) {
@@ -149,7 +160,11 @@ export class Renderer3D {
     // Opaque pass
     g.bindFramebuffer(g.FRAMEBUFFER, this.fbo); g.viewport(0, 0, w, h); g.clearColor(.035, .045, .06, 1); g.clear(g.COLOR_BUFFER_BIT | g.DEPTH_BUFFER_BIT);
     g.enable(g.DEPTH_TEST); g.disable(g.BLEND);
-    if (this.terr) { const p = this.p.terr; g.useProgram(p); g.uniformMatrix4fv(this.U(p, 'vp'), false, vp); g.uniform1f(this.U(p, 'exag'), o.exag); g.uniform1f(this.U(p, 'lift'), 0); g.bindVertexArray(this.terr.vao); g.drawElements(g.TRIANGLES, this.terr.n, g.UNSIGNED_INT, 0); }
+    if (this.terr) {
+      const p = this.p.terr; g.useProgram(p); g.uniformMatrix4fv(this.U(p, 'vp'), false, vp); g.uniform1f(this.U(p, 'exag'), o.exag); g.uniform1f(this.U(p, 'lift'), 0);
+      g.uniform1i(this.U(p, 'useG'), this.hasG ? 1 : 0); g.uniform1f(this.U(p, 'km'), km); g.activeTexture(g.TEXTURE3); g.bindTexture(g.TEXTURE_2D, this.gnd); g.uniform1i(this.U(p, 'gnd'), 3);
+      g.bindVertexArray(this.terr.vao); g.drawElements(g.TRIANGLES, this.terr.n, g.UNSIGNED_INT, 0);
+    }
     const lp = this.p.line; g.useProgram(lp); g.uniformMatrix4fv(this.U(lp, 'vp'), false, vp); g.uniform1f(this.U(lp, 'exag'), o.exag); g.uniform1f(this.U(lp, 'lift'), .04 * Math.max(1, o.orbit.dist / 300));
     g.enable(g.BLEND); g.blendFunc(g.SRC_ALPHA, g.ONE_MINUS_SRC_ALPHA);
     for (const l of this.lines) { g.uniform4f(this.U(lp, 'col'), l.color[0], l.color[1], l.color[2], l.alpha); g.bindVertexArray(l.vao); g.drawArrays(g.LINES, 0, l.n); }
@@ -160,6 +175,8 @@ export class Renderer3D {
     for (const [x, y] of [[-H, -H], [H, -H], [H, H], [-H, H]]) seg([x, y, 0], [x, y, top]);
     for (let k = 2; k * 1000 < (v?.h.ztop ?? 16000); k += 2) { const z = k * o.exag, t = km * .02; for (const [x, y] of [[-H, -H], [H, -H], [H, H], [-H, H]]) { seg([x, y, z], [x - Math.sign(x) * t, y, z]); seg([x, y, z], [x, y - Math.sign(y) * t, z]); } }
     this.drawDyn(lp, e, g.LINES);
+    for (const l of o.levels ?? []) { const z = l.zKm * o.exag; if (z <= 0 || z >= top) continue; g.uniform4f(this.U(lp, 'col'), l.rgb[0], l.rgb[1], l.rgb[2], .9);
+      const r: number[] = []; for (const [a, b] of [[[-H, -H], [H, -H]], [[H, -H], [H, H]], [[H, H], [-H, H]], [[-H, H], [-H, -H]]]) r.push(a[0], a[1], z, b[0], b[1], z); this.drawDyn(lp, r, g.LINES); }
     g.uniform4f(this.U(lp, 'col'), 1, 1, 1, .9); const m: number[] = []; for (const r of o.marks) m.push(r.x, r.y, r.zKm * o.exag, r.x, r.y, (r.zKm + 1.2) * o.exag); if (m.length) this.drawDyn(lp, m, g.LINES);
     g.disable(g.BLEND);
     // Slice planes

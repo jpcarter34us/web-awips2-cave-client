@@ -417,7 +417,7 @@ def r3d_volume(sites: str, t: int, field: str = "REF", lat: float = Query(..., g
         f = level2.FIELDS[field]
         return pack({"kind": "vol", "field": field, "name": f["name"], "unit": f["unit"], "lo": f["lo"], "step": f["step"],
                      "lat": lat, "lon": lon, "km": km, "n": n, "nz": nz, "ztop": ztop, "radars": used}, q)
-    key = ("r3d", 1, edex.HOST, tuple(ids), t, field, lat, lon, km, n, nz, ztop)
+    key = ("r3d", 2, edex.HOST, tuple(ids), t, field, lat, lon, km, n, nz, ztop)   # 2: velocity dealiased
     if time.time() * 1000 - t > 30 * 60e3:
         return cached_bin(key, go)
     # Neighbouring radars' volumes for a recent time may still be arriving.

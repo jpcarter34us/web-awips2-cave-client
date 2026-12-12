@@ -138,8 +138,9 @@ class Moment:
 
 
 class Sweep:
-    def __init__(self, elev, t, az, moments, az_res=1.0):
+    def __init__(self, elev, t, az, moments, az_res=1.0, nyq=0.0):
         self.elev, self.t, self.az, self.m, self.az_res = elev, t, az, moments, az_res
+        self.nyq = nyq   # Nyquist velocity (kt), 0 when unknown
         self._lut = None
 
     def radial_lut(self):
@@ -198,6 +199,7 @@ def decode(raw, want, icao=""):
     rad = {}   # elevation number -> list of (az, elev, t, {name: (raw, scale, offset, first, gate)})
     site = {"lat": None, "lon": None, "h": 0.0, "vcp": 0}
     t0 = None
+    nyq = {}
     for rec in records(raw):
         p = 0
         while p + 28 <= len(rec):
@@ -219,6 +221,8 @@ def decode(raw, want, icao=""):
                     la, lo = struct.unpack_from(">ff", rec, o + 8)
                     hh, fh = struct.unpack_from(">hH", rec, o + 16)
                     site.update(lat=la, lon=lo, h=float(hh + fh), vcp=struct.unpack_from(">H", rec, o + 40)[0])
+                elif kind == b"R" and name == b"RAD":
+                    nyq[eln] = nyq.get(eln, 0) or struct.unpack_from(">h", rec, o + 16)[0] / 100 * KT
                 elif kind == b"D" and name in want_b:
                     _, _, ng, first, gate, _, _, _, ws, sc, off = _MOM.unpack_from(rec, o)
                     dt_ = ">u2" if ws == 16 else "u1"
@@ -243,10 +247,139 @@ def decode(raw, want, icao=""):
             ms[name] = Moment(d, k / sc, -off * k / sc, float(ref[3]), float(ref[4]))
         if "PHI" in ms and "KDP" in want:
             ms["KDP"] = kdp(ms["PHI"], ms.get("RHO"))
-        sweeps.append(Sweep(el, min(r[2] for r in rs), az, ms, rs[0][4]))
+        sweeps.append(Sweep(el, min(r[2] for r in rs), az, ms, rs[0][4], nyq.get(eln, 0.0)))
     if site["lat"] is None:
         raise KeyError("Level II file has no site record")
+    if "VEL" in want:
+        dealias(sweeps)
     return Volume(icao, site["lat"], site["lon"], site["h"], site["vcp"], t0 or 0, sweeps, "l2")
+
+
+# ---------------------------------------------------------------- velocity dealiasing
+def _vel(sw):
+    m = sw.m["VEL"]
+    return m.values(*np.indices(m.data.shape)).astype("f8")
+
+
+def wind_profile(sweeps, dz=500.0, top=20000.0, rng=None, vels=None):
+    """Horizontal wind (u, v kt) in height bins above the antenna, fitted to the folded radial velocities.
+
+    The cost 1 - cos(pi (observed - model) / Nyquist) is the same for any number of folds, so the fit needs no
+    unfolding (a "torus" VAD). Sweeps with different Nyquist velocities and elevations pin down the answer.
+    A coarse search, then a fine one; bins without enough echo are filled from the bins around them.
+    Returns (heights m, u, v), or None when there is too little velocity data.
+    """
+    rng = rng or np.random.default_rng(0)
+    pts = []
+    for sw in sweeps:
+        if "VEL" not in sw.m or sw.nyq <= 0:
+            continue
+        m, v = sw.m["VEL"], vels[id(sw)] if vels else _vel(sw)
+        ok = np.isfinite(v)
+        if ok.sum() < 50:
+            continue
+        ri, gi = np.nonzero(ok)
+        if len(ri) > 30000:   # plenty for a profile
+            keep = rng.choice(len(ri), 30000, replace=False)
+            ri, gi = ri[keep], gi[keep]
+        r = m.first + gi * m.gate
+        h = beam_height(r, sw.elev)
+        ce = math.cos(math.radians(sw.elev))
+        az = np.radians(sw.az[ri])
+        pts.append(np.column_stack([h, np.sin(az) * ce, np.cos(az) * ce, v[ri, gi], np.full(len(ri), sw.nyq)]))
+    if not pts:
+        return None
+    P = np.concatenate(pts)
+    P = P[np.argsort(P[:, 0])]
+    zs = np.arange(dz / 2, top, dz)
+    edges = np.searchsorted(P[:, 0], np.concatenate([zs - dz / 2, [top]]))
+    us, vs = np.full(len(zs), np.nan), np.full(len(zs), np.nan)
+    coarse = np.arange(-120, 121, 5.0)
+    CU, CV = (x.ravel() for x in np.meshgrid(coarse, coarse))
+    fine = np.arange(-5, 5.1, 1.0)
+    FU, FV = (x.ravel() for x in np.meshgrid(fine, fine))
+    for k, z in enumerate(zs):
+        sel = P[edges[k]:edges[k + 1]]
+        # Too few or all one side of the radar: no reliable fit.
+        if len(sel) < 300 or np.hypot(sel[:, 1].mean(), sel[:, 2].mean()) > 0.8:
+            continue
+        if len(sel) > 1200:
+            sel = sel[rng.choice(len(sel), 1200, replace=False)]
+
+        def cost(U, V, sel=sel):
+            model = np.outer(sel[:, 1], U) + np.outer(sel[:, 2], V)
+            c = (1 - np.cos(np.pi * (sel[:, 3:4] - model) / sel[:, 4:5])).sum(0)
+            return c + 1e-3 * len(sel) * np.hypot(U, V) / 100   # a slight preference for lighter winds
+
+        c = cost(CU, CV, sel[:400])
+        b = int(np.argmin(c))
+        U, V = CU[b] + FU, CV[b] + FV
+        c = cost(U, V)
+        b = int(np.argmin(c))
+        us[k], vs[k] = U[b], V[b]
+    good = np.isfinite(us)
+    if good.sum() < 2:
+        return None
+    # Reject single-bin jumps, then fill gaps.
+    for a in (us, vs):
+        m = a.copy()
+        for k in range(1, len(a) - 1):
+            w = [x for x in a[k - 1:k + 2] if np.isfinite(x)]
+            if len(w) == 3:
+                m[k] = sorted(w)[1]
+        a[:] = m
+    us = np.interp(zs, zs[good], us[good])
+    vs = np.interp(zs, zs[good], vs[good])
+    return zs, us, vs
+
+
+def _box_mean(v, ok, k=2):
+    """Mean of valid neighbours within +/-k radials (wrapping) and gates."""
+    a = np.where(ok, v, 0.0)
+    n = ok.astype("f8")
+    a = sum(np.roll(a, i, 0) for i in range(-k, k + 1))
+    n = sum(np.roll(n, i, 0) for i in range(-k, k + 1))
+    ca = np.cumsum(np.pad(a, ((0, 0), (k + 1, k))), 1)
+    cn = np.cumsum(np.pad(n, ((0, 0), (k + 1, k))), 1)
+    s = ca[:, 2 * k + 1:] - ca[:, :-2 * k - 1]
+    c = cn[:, 2 * k + 1:] - cn[:, :-2 * k - 1]
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return np.where(c >= 3, s / np.maximum(c, 1), np.nan)
+
+
+def dealias(sweeps):
+    """Unfold Level II velocities in place: toward the volume's wind profile, then toward their neighbours.
+
+    Each gate moves by whole multiples of twice the Nyquist velocity. Storm-scale winds that differ from the
+    environment by more than the Nyquist velocity (the strongest mesocyclones) can still be left folded.
+    """
+    vels = {id(sw): _vel(sw) for sw in sweeps if "VEL" in sw.m and sw.nyq > 0}
+    prof = wind_profile(sweeps, vels=vels)
+    if prof is None:
+        return False
+    zs, us, vs = prof
+    for sw in sweeps:
+        if id(sw) not in vels:
+            continue
+        m, v = sw.m["VEL"], vels[id(sw)]
+        ok = np.isfinite(v)
+        h = beam_height(m.first + np.arange(v.shape[1]) * m.gate, sw.elev)
+        ce = math.cos(math.radians(sw.elev))
+        az = np.radians(sw.az)[:, None]
+        ref = (np.sin(az) * np.interp(h, zs, us)[None, :] + np.cos(az) * np.interp(h, zs, vs)[None, :]) * ce
+        two = 2 * sw.nyq
+        with np.errstate(invalid="ignore"):
+            out = np.where(ok, v + two * np.round((ref - v) / two), v)
+        for _ in range(1):
+            mean = _box_mean(out, ok)
+            fix = ok & np.isfinite(mean) & (np.abs(out - mean) > sw.nyq)
+            out[fix] += two * np.round((mean[fix] - out[fix]) / two)
+        # Re-code: 0.5 kt steps about code 2000 (0 and 1 keep their meanings).
+        raw = np.zeros(v.shape, np.uint16)
+        raw[ok] = np.clip(np.round(out[ok] / 0.5) + 2000, 2, 65535).astype(np.uint16)
+        raw[np.isnan(v) & (m.data[:, :v.shape[1]] == 1)] = 1
+        sw.m["VEL"] = Moment(raw, 0.5, -1000.0, m.first, m.gate)
+    return True
 
 
 def kdp(phi, rho, km=2.0):
