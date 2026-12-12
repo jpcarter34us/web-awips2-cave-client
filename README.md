@@ -10,7 +10,7 @@ Not operational, and not affiliated with NOAA, NWS or NSF Unidata. Use weather.g
     ./start.sh            # then open http://localhost:8765
 
 Needs Python 3.11+ and Node 20+. Development: run `.venv/bin/python server/run.py` and `npm --prefix web run dev`
-(http://localhost:5199). Tests: `npm --prefix web test`.
+(http://localhost:5199). Tests: `npm --prefix web test` and `.venv/bin/python -m unittest server/test_level2.py`. For the 3D Radar perspective, start the gateway with `RADAR3D=1`.
 
 ### Docker
 
@@ -18,7 +18,7 @@ Needs Python 3.11+ and Node 20+. Development: run `.venv/bin/python server/run.p
     docker compose logs -f
     docker compose down               # add -v to drop the frame cache too
 
-Settings go in `.env` (see `.env.example`): `EDEX_HOST`, `WEB_CAVE_BIND`, `WEB_CAVE_PORT`, `WORKERS`, `CACHE_MB`, `MEM_LIMIT`. The
+Settings go in `.env` (see `.env.example`): `EDEX_HOST`, `WEB_CAVE_BIND`, `WEB_CAVE_PORT`, `WORKERS`, `CACHE_MB`, `MEM_LIMIT`, `RADAR3D`. The
 container runs as a non-root user with a read-only filesystem and is published on this machine only
 unless `WEB_CAVE_BIND=0.0.0.0` is set. It has no login or HTTPS, so open it only on a network you trust.
 
@@ -30,6 +30,8 @@ Ubuntu 18.04 (or any docker-compose v1 host): use `legacy/ubuntu-18.04`, see its
 | `PORT` / `BIND` | `8765` / `127.0.0.1` | Listen address. There is no login, so do not expose it as is |
 | `WORKERS` | `4` | Gateway processes |
 | `CACHE_MB` | `1500` | Disk cache for decoded frames (`server/cache`) |
+| `RADAR3D` | `0` | `1` turns on the 3D Radar perspective, which downloads NEXRAD Level II from AWS (see below) |
+| `RADAR3D_CACHE_MB` | `800` | Disk cache for downloaded Level II volumes (`server/cache/l2`) |
 
 File > Cache can purge the gateway's cache. Anyone who can reach the gateway can do that, which only slows loading for a while.
 
@@ -162,11 +164,49 @@ File > Cache can purge the gateway's cache. Anyone who can reach the gateway can
   temperature, dewpoint depression, coded height and wind. Optional RAP or GFS height (and temperature or
   isotach) analyses load with them. Sample a station for its values.
 
+### 3D Radar perspective (`RADAR3D=1`)
+
+CAVE > Perspective > 3D Radar swaps the D2D work area for a 3D view of radar volumes, in the spirit of the NWS AWIPS 3D
+radar extension and GR2Analyst. It is off unless the container sets `RADAR3D=1`. Then the menu offers it, and the D2D map
+menu gains **View in 3D Radar**, which opens the nearest radar centred on the clicked point.
+
+- **Data**: full NEXRAD Level II volumes (every tilt, up to 19.5°) from NSF Unidata's public archive of NOAA data on
+  AWS (`unidata-nexrad-level2`). A volume appears there about 1-2 minutes after the scan ends. Where there is no Level
+  II, as for TDWRs, the lowest Level III tilts from EDEX stand in (about six for a NEXRAD, three for a TDWR), so storm
+  tops may be cut off. The legend says which source each frame used.
+- **Gridding**: the gateway decodes the volume, then fills a 3D grid (the box width by up to 20 km tall) by
+  interpolating between the tilts above and below each point, using 4/3-earth beam paths. Cells above the top tilt or
+  below the lowest beam stay empty rather than being invented. **Neighbouring radars** (up to four) merge into the same
+  grid: each cell takes the radar whose beam is nearest it. Low levels near one radar come from that radar, and the
+  levels its top tilt cannot reach come from the others. Velocity and spectrum width are never merged, because each
+  radar measures motion toward or away from itself.
+- **Products**: reflectivity, velocity, spectrum width, ZDR, CC and KDP. KDP is computed from the differential phase
+  (half the slope over about 2 km where CC > 0.9).
+- **View**: the volume is ray-marched in WebGL2 over EDEX's 30-arc-second terrain, with state, county, interstate and
+  other map lines draped on it. The settings panel (☰ Settings) sets:
+  - the visible value range and opacity (higher values are more solid; for CC, lower; for velocity, faster);
+  - up to three solid surfaces (e.g. 30, 50, 60 dBZ) and lighting;
+  - vertical stretch (1-8×), box width (120-480 km), top, grid quality and frame count;
+  - a horizontal slice (CAPPI) and west-east and south-north slices;
+  - map layers and distance and height units (shared with D2D cross sections).
+- **Controls**: drag to orbit; right-drag or Shift-drag to pan; wheel or pinch to zoom; double-click (or R) resets.
+  Top looks straight down.
+- **Sample** (S) shows the value under the cursor with its height above sea level and ground, position, the nearest
+  radar's range and beam elevation, and which tilts the point lies between.
+- **Cross Section** (X): click two points on the ground. A vertical slice appears in the 3D view, and a panel below
+  plots distance against height with a hover readout.
+- **Time**: the loop holds the last 1-12 volumes and refreshes every two minutes. When D2D is not on its latest frame,
+  the loop ends at D2D's time. **Past case (UTC)** in the settings reviews any date in the Level II archive, which goes
+  back to the 1990s.
+- **Cost**: the first view of a volume downloads 3-20 MB per radar and takes several seconds per radar to decode and
+  grid. Grids are cached on disk like D2D frames, and Level II files in their own cache.
+
 ### Data sources
 
 Everything comes from EDEX except SPC outlooks and mesoscale discussions (spc.noaa.gov and
 mapservices.weather.noaa.gov) and WPC coded surface fronts (wpc.ncep.noaa.gov), which EDEX does not carry. The gateway
-fetches those and caches them for a few minutes, so it needs outbound HTTPS to those hosts as well as to EDEX.
+fetches those and caches them for a few minutes, so it needs outbound HTTPS to those hosts as well as to EDEX. With
+`RADAR3D=1` it also downloads NEXRAD Level II from unidata-nexrad-level2.s3.amazonaws.com (public, no key).
 
 ## Layout
 
@@ -189,6 +229,8 @@ fetches those and caches them for a few minutes, so it needs outbound HTTPS to t
 | `web/src/storms.ts`, `stormcalc.ts` | Radar storm tracks (STI): drawing, hover and click; paths and places ahead |
 | `web/src/sites.ts` | Clickable RAOB and WSR-88D site layers |
 | `web/src/warngen.ts` | Practice WarnGen. Text only; nothing can be transmitted |
+| `server/level2.py`, `server/test_level2.py` | 3D Radar: Level II archive, decoder, KDP, 3D gridding, EDEX tilt fallback, terrain; tests |
+| `web/src/radar3d.ts`, `r3dgl.ts`, `r3dcalc.ts` | 3D Radar perspective: UI and loop, WebGL ray-marcher, camera and sampling maths |
 
 ## EDEX behaviour worth knowing (checked 2026-11-25)
 

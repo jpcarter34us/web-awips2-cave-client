@@ -1,4 +1,5 @@
 {"version":"0.0.1","configurations":[
  {"name":"gateway","runtimeExecutable":".venv/bin/python","runtimeArgs":["server/run.py"],"port":8765},
+ {"name":"gateway-3d","runtimeExecutable":"env","runtimeArgs":["RADAR3D=1",".venv/bin/python","server/run.py"],"port":8765},
  {"name":"web","runtimeExecutable":"npm","runtimeArgs":["--prefix","web","run","dev"],"port":5199}
 ]}

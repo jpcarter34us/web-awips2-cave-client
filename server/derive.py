@@ -36,6 +36,12 @@ def _halffloat(v):  # NEXRAD ICD 16-bit float used by digital VIL
 
 
 def pack_radar(rec, icao, code, pack):
+    h, ang, data = radar_arrays(rec, icao, code)
+    return pack(h, ang, data) if ang is not None else pack(h, data)
+
+
+def radar_arrays(rec, icao, code):
+    """A Level III record -> (header, radial angles or None for raster products, level bytes)."""
     parts = {h.getName(): h for h in rec.getHdf5Data()}
     if "Data" not in parts:
         raise KeyError("record has no image data")
@@ -80,10 +86,10 @@ def pack_radar(rec, icao, code, pack):
         gate = {153: 250, 154: 250, 155: 250, 159: 250, 161: 250, 163: 250, 165: 250, 177: 250, 176: 250, 170: 250,
                 172: 250, 173: 250, 180: 150, 182: 150, 186: 300, 94: 1000, 99: 250, 32: 1000, 56: 1000, 134: 1000, 135: 1000}.get(code, 1000)
         h.update(mode="radial", nr=int(nr), ng=int(ng), gate=gate)
-        return pack(h, ang, data)
+        return h, ang, data
     n = sizes[0]
     h.update(mode="raster", nr=sizes[0], ng=sizes[1], gate=1000 if n > 300 else 4000)
-    return pack(h, data)
+    return h, None, data
 
 
 # ---------------------------------------------------------------- surface obs

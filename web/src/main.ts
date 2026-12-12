@@ -16,6 +16,7 @@ import { SPC_KINDS, SpcMd, SpcOutlook, WpcFronts } from './outlooks.ts';
 import { openVwp } from './vwp.ts';
 import { UA_LEVELS, UpperAirPlot } from './upperair.ts';
 import { LINE_STYLES, isLineStyle, type LineStyle } from './linestyle.ts';
+import type { Radar3D } from './radar3d.ts';
 
 // ------------------------------------------------------------ product specs (also what procedures save)
 type Spec = ({ t: 'img'; g: GridSpec } | { t: 'con'; g: GridSpec } | { t: 'barb'; g: GridSpec } | { t: 'sat'; sector: string; param: string; label: string } | { t: 'radar'; icao: string; code: number; tilt: number } | { t: 'metar' } | { t: 'warn'; f: 'short' | 'all' | 'watch' } | { t: 'map'; table: string } | { t: 'spc'; day: number; kind: string } | { t: 'md' } | { t: 'fronts' } | { t: 'ua'; p: number } | { t: 'rgb'; sector: string; rgb: string; label: string } | { t: 'sites'; k: SiteKind } | { t: 'ptype'; g: GridSpec } | { t: 'sti'; icao: string }) & { mode?: LoadMode }; // mode: load mode this product always uses
@@ -125,6 +126,26 @@ let xs: CrossSection | null = null;
 function crossSection(model?: string, rsite?: string, prod?: string) {
   if (!xs) { xs = new CrossSection(() => { xs = null; ui(); }); mainCol.append(xs.el); if (model) xs.setModel(model); xs.attach(main); if (rsite) xs.setRadar(rsite, prod); } else if (model) xs.setModel(model); else if (rsite) xs.setRadar(rsite, prod); else xs.close();
   ui();
+}
+// ------------------------------------------------------------ perspectives
+/** Features the gateway's container turned on (RADAR3D=1 enables the 3D Radar perspective). */
+let features = { radar3d: false }, perspective: 'd2d' | 'r3d' = 'd2d', r3d: Radar3D | null = null;
+async function setPerspective(p: 'd2d' | 'r3d', o: { lon?: number; lat?: number } = {}) {
+  if (p === 'r3d' && !features.radar3d) { toast('3D Radar is not enabled on this server (the container needs RADAR3D=1)'); return; }
+  closeMenus();
+  if (p === 'r3d') {
+    if (!r3d) {
+      try { const { Radar3D } = await import('./radar3d.ts'); r3d = new Radar3D({ sites: () => sites, toast, homeRadar: () => radar }); app.insertBefore(r3d.el, stat); }
+      catch (e) { toast(`3D Radar could not start: ${(e as Error).message}`); return; }
+    }
+    main.looping = false;
+    // The loop ends at D2D's frame when it is not showing the latest one.
+    const f = main.frames[main.idx], last = main.frames[main.frames.length - 1], anchor = f && last && f !== last ? f.valid : null;
+    perspective = 'r3d'; app.classList.add('p3d'); r3d.fillSites();
+    if (o.lon != null && o.lat != null) r3d.focus(o.lon, o.lat);
+    r3d.show({ anchor });
+  } else { perspective = 'd2d'; app.classList.remove('p3d'); r3d?.hide(); for (const d of panes()) d.redraw(); }
+  localStorage.setItem('perspective', perspective); buildBars(); ui();
 }
 // ------------------------------------------------------------ menus
 const G = (model: string, label: string, params: string[], levels: string[]): GridSpec => ({ model, label, params, levels });
@@ -249,10 +270,14 @@ function useCmapSet(v: CmapSet) {
 }
 const REGION: Record<string, string> = { p: 'Pacific and Alaska', r: 'Overseas', t: 'Caribbean' };
 function stationMenu(): Item[] { const by = new Map<string, Site[]>(); for (const s of sites) { const k = s.tdwr ? 'TDWR (terminal)' : s.id[0] === 'k' ? `K${s.id[1].toUpperCase()}` : REGION[s.id[0]] ?? 'Other'; (by.get(k) ?? by.set(k, []).get(k)!).push(s); } return [...by].sort((a, b) => +a[0].startsWith('TDWR') - +b[0].startsWith('TDWR')).map(([k, l]) => ({ label: k, sub: l.map(s => ({ label: `${s.id.toUpperCase()}  ${s.name}`, sub: () => [...siteMenu(s.id), null, { label: 'Make local radar', run: () => goRadar(s.id) }] })) })); }
+function perspectiveItem(): Item {
+  return { label: 'Perspective', sub: () => [{ label: 'D2D', on: () => perspective === 'd2d', run: () => void setPerspective('d2d') }, ...(features.radar3d ? [{ label: '3D Radar', on: () => perspective === 'r3d', run: () => void setPerspective('r3d') }] : []), { label: 'GFE (not implemented)', off: true }, { label: 'NCP (not implemented)', off: true }] };
+}
 function menus(): [string, () => Item[]][] {
+  if (perspective === 'r3d' && r3d) return r3d.menus(() => [perspectiveItem(), { label: 'Preferences...', run: () => void preferences() }, null, { label: 'Keyboard, mouse and touch...', run: help }, { label: 'About...', run: about }]);
   const scale = (s: Scale): Item => ({ label: s.name, on: () => main.scale.name === s.name, run: () => main.setScale(s) });
   return [
-    ['CAVE', () => [{ label: 'Perspective', sub: [{ label: 'D2D', on: () => true }, { label: 'GFE (not implemented)', off: true }, { label: 'NCP (not implemented)', off: true }] }, { label: 'Preferences...', run: () => void preferences() }, { label: 'Product Browser...', run: volumeBrowser }, { label: 'Side panes', on: () => !work.classList.contains('nosides'), run: () => { work.classList.toggle('nosides'); } }, null, { label: 'Keyboard, mouse and touch...', run: help }, { label: 'About...', run: about }]],
+    ['CAVE', () => [perspectiveItem(), { label: 'Preferences...', run: () => void preferences() }, { label: 'Product Browser...', run: volumeBrowser }, { label: 'Side panes', on: () => !work.classList.contains('nosides'), run: () => { work.classList.toggle('nosides'); } }, null, { label: 'Keyboard, mouse and touch...', run: help }, { label: 'About...', run: about }]],
     ['File', () => [{ label: 'New Map (clear)', run: () => { main.clear(); main.setPanels(1); } }, { label: 'Clear All Panes', run: clearAll }, { label: 'Reload All Products', run: () => void reloadAll() }, null,
       { label: 'Procedures...', run: procedures }, { label: 'Restore Last Session', off: !localStorage.getItem('session'), run: () => void restoreSession() }, { label: 'Restore Last Session at Startup', on: () => localStorage.getItem('restoreAtStart') === '1', run: () => localStorage.setItem('restoreAtStart', localStorage.getItem('restoreAtStart') === '1' ? '0' : '1') }, null,
       { label: 'Cache...', run: () => void cacheDialog() }, { label: 'Reset CAVE...', run: resetAll }, null, { label: 'Export Image (PNG)', run: exportPng }]],
@@ -357,7 +382,7 @@ function swap(d: Display) { if (main.tools.some(t => t !== xs?.tool)) { toast('C
 function mapMenu(d: Display, p: number, ll: [number, number]): Item[] {
   return [{ label: 'Sample', on: () => d.sampling, run: () => { d.sampling = !d.sampling; d.redraw(); ui(); } }, { label: 'Show Map Legends', on: () => d.legendMode === 'maps', run: () => { d.legendMode = d.legendMode === 'maps' ? 'products' : 'maps'; d.redraw(); } }, null,
     { label: 'Panel Layout', sub: () => layoutItems(d) }, { label: 'Load to This Panel', off: d.panels === 1, on: () => d.loadPanel === p, run: () => { d.loadPanel = p; d.redraw(); } }, { label: 'Load to All Panels', off: d.panels === 1, on: () => d.loadPanel < 0, run: () => { d.loadPanel = -1; d.redraw(); } }, null,
-    { label: 'Sounding here', sub: SND_MODELS.map(m => ({ label: m, run: () => openSounding({ model: m, lat: ll[1], lon: ll[0], ref: undefined }, pickPoint) })) }, { label: 'Warning text here', run: () => void warnAt(ll) }, { label: 'Center here', run: () => { [d.cx, d.cy] = d.proj.fwd(...ll); d.redraw(); } }, null, { label: 'Unload Graphics', run: () => d.clear('graphics') }, { label: 'Unload All Products', run: () => d.clear() }];
+    { label: 'Sounding here', sub: SND_MODELS.map(m => ({ label: m, run: () => openSounding({ model: m, lat: ll[1], lon: ll[0], ref: undefined }, pickPoint) })) }, { label: 'Warning text here', run: () => void warnAt(ll) }, ...(features.radar3d ? [{ label: 'View in 3D Radar', run: () => void setPerspective('r3d', { lon: ll[0], lat: ll[1] }) }] : []), { label: 'Center here', run: () => { [d.cx, d.cy] = d.proj.fwd(...ll); d.redraw(); } }, null, { label: 'Unload Graphics', run: () => d.clear('graphics') }, { label: 'Unload All Products', run: () => d.clear() }];
 }
 const layoutItems = (d: Display): Item[] => LAYOUTS.map(([n, , l]) => ({ label: l, on: () => d.panels === n, run: () => { d.setPanels(n); ui(); } }));
 function resMenu(d: Display, r: Resource): Item[] {
@@ -549,6 +574,7 @@ function about() { const { win: w } = win('about', 'About Web CAVE', 440, 260); 
 // ------------------------------------------------------------ keys
 addEventListener('keydown', e => {
   if (/INPUT|TEXTAREA|SELECT/.test((e.target as HTMLElement).tagName)) return; const c = e.ctrlKey || e.metaKey, k = e.key;
+  if (perspective === 'r3d') { if (!c && !e.altKey && !document.querySelector('.menu') && r3d?.key(e)) e.preventDefault(); return; }
   if (c && k.toLowerCase() === 'l') { e.preventDefault(); return loopProps(); } if (c && k.toLowerCase() === 'i') { e.preventDefault(); return imageProps(); } if (c || e.altKey) return;
   const act: Record<string, () => void> = { ArrowLeft: () => stop(() => main.setFrame(main.idx - 1)), ArrowRight: () => stop(() => main.setFrame(main.idx + 1)), Home: () => stop(() => main.setFrame(0)), End: () => stop(() => main.setFrame(main.frames.length - 1)), ArrowUp: () => void main.stepTilt(1), ArrowDown: () => void main.stepTilt(-1), ' ': () => { main.looping = !main.looping; ui(); },
     PageUp: () => { if (main.looping) main.fwd = Math.min(10, main.fwd + 1); main.looping = true; ui(); }, PageDown: () => { if (main.looping) main.fwd = Math.max(1, main.fwd - 1); main.looping = true; ui(); }, h: () => goHome(), x: () => crossSection(), s: () => { main.sampling = !main.sampling; main.redraw(); ui(); }, r: () => main.setScale(main.scale), f: () => void main.refreshAll(), 1: () => main.setPanels(1), 2: () => main.setPanels(2), 4: () => main.setPanels(4), 6: () => main.setPanels(6), 9: () => main.setPanels(9), '+': () => main.zoom(.8), '=': () => main.zoom(.8), '-': () => main.zoom(1.25), Delete: () => main.clear() };
@@ -570,7 +596,9 @@ async function start() {
   const ok = await ping(); setInterval(() => void ping(), 30000); if (!ok) toast('EDEX or the gateway is not reachable. Products will not load until it is.');
   for (const d of [main, ...sides]) { void d.add(make({ t: 'map', table: 'world' })); void d.add(make({ t: 'map', table: 'states' })); }
   outlineHome();
-  const get = async () => { try { [sites, models] = await Promise.all([json<Site[]>('radar/sites'), json<string[]>('grid/models')]); buildBars(); for (const sec of ['PRREGI', 'AKREGI', 'Arctic', 'Antarctic', 'ECONUS', 'EMESO-1', 'EFD']) satHas(sec, ''); } catch { setTimeout(() => void get(), 5000); } }; void get();
+  try { features = { ...features, ...await json<typeof features>('config') }; } catch { /* older gateway */ }
+  if (features.radar3d && localStorage.getItem('perspective') === 'r3d') void setPerspective('r3d');
+  const get = async () => { try { [sites, models] = await Promise.all([json<Site[]>('radar/sites'), json<string[]>('grid/models')]); buildBars(); r3d?.fillSites(); for (const sec of ['PRREGI', 'AKREGI', 'Arctic', 'Antarctic', 'ECONUS', 'EMESO-1', 'EFD']) satHas(sec, ''); } catch { setTimeout(() => void get(), 5000); } }; void get();
   if (localStorage.getItem('restoreAtStart') === '1' && localStorage.getItem('session')) await restoreSession();
   setInterval(saveSession, 15000); addEventListener('pagehide', saveSession);
   setInterval(() => xs?.refresh(), 300000);

@@ -15,6 +15,7 @@ import edex
 import derive
 import xsect
 import noaa
+import level2
 import rgb
 
 ROOT = Path(__file__).resolve().parent
@@ -322,6 +323,112 @@ def radar_data(icao: str, code: int, tilt: float, ref: int):
             raise KeyError("EDEX returned no radar record")
         return derive.pack_radar(recs[0], icao, code, pack)
     return cached_bin(("radar4", edex.HOST, icao, code, tilt, ref), go)
+
+
+# ---------------------------------------------------------------- 3D radar (RADAR3D=1 only)
+@app.get("/api/config")
+def config():
+    """Features this container has turned on."""
+    return {"radar3d": level2.ENABLED}
+
+
+def _r3d():
+    if not level2.ENABLED:
+        raise HTTPException(404, "3D Radar is not enabled on this server (RADAR3D=1)")
+
+
+def _l3_record(icao, code, tilt, ref):
+    q = GetRadarDataRecordRequest()
+    q.setRadarId(icao)
+    q.setProductCode(code)
+    q.setPrimaryElevationAngle(tilt)
+    q.setTimeRange(edex.timerange(ref - 1000, ref + 1000))
+    recs = edex.thrift().sendRequest(q).getData()
+    if not recs:
+        return None
+    h, ang, data = derive.radar_arrays(recs[0], icao, code)
+    return (h, ang, data, recs[0]) if ang is not None else None
+
+
+def _r3d_times(icao, end=None):
+    """Volume times for a site: Level II over the 4 hours before end (default now), else EDEX's."""
+    if not level2.is_tdwr(icao):
+        try:
+            l2 = level2.archive(icao, end_ms=end)
+            if l2:
+                return "l2", [t for t, _ in l2]
+        except Exception:
+            pass
+    return "edex", [t for t in level2.edex_times(icao) if not end or t <= end]
+
+
+@app.get("/api/r3d/times")
+def r3d_times(icao: str, end: int = 0):
+    """Volume times; end (ms) lists the 4 hours before a past time (case review)."""
+    _r3d()
+    src, ts = edex.cache.get(("r3dtimes", icao, end), 60, lambda: _r3d_times(icao, end or None))
+    if end:
+        ts = [t for t in ts if t <= end + 60e3]
+    return {"src": src, "times": ts}
+
+
+def _r3d_vol(icao, field, t):
+    """The volume for one radar nearest before t (within 12 minutes): Level II, else EDEX tilts."""
+    end = None if t > time.time() * 1000 - 3 * 3600e3 else t + 900e3
+    src, ts = edex.cache.get(("r3dtimes", icao, end), 60, lambda: _r3d_times(icao, end))
+    near = [x for x in ts if t - 720e3 <= x <= t + 90e3]
+    if not near:
+        return None
+    best = min(near, key=lambda x: abs(x - t))
+    if src == "l2":
+        key = dict(level2.archive(icao, end_ms=end))[best]
+        want = {"PHI", "RHO", "KDP"} if field == "KDP" else {field}
+        return level2.l2_volume(key, want, CACHE)
+    return level2.edex_volume(icao, field, best, _l3_record)
+
+
+@app.get("/api/r3d/volume")
+def r3d_volume(sites: str, t: int, field: str = "REF", lat: float = Query(..., ge=-90, le=90), lon: float = Query(..., ge=-180, le=180),
+               km: int = Query(240, ge=40, le=800), n: int = Query(256, ge=32, le=400), nz: int = Query(64, ge=8, le=128), ztop: int = Query(16000, ge=4000, le=24000)):
+    """Radar sites (comma separated, first is the main one) onto one 3D grid: uint8 codes, z rows bottom up."""
+    _r3d()
+    if field not in level2.FIELDS:
+        raise KeyError("unknown 3D radar field")
+    ids = [s.strip().lower() for s in sites.split(",") if s.strip()][:8]
+    if level2.FIELDS[field].get("single"):
+        ids = ids[:1]
+    lat, lon = round(lat, 3), round(lon, 3)
+
+    def go():
+        vols, used, why = [], [], []
+        for i in ids:
+            try:
+                v = _r3d_vol(i, field, t)
+            except KeyError as e:
+                v = None
+                why.append(str(e.args[0]) if e.args else str(e))
+            if v is not None:
+                vols.append(v)
+                used.append({"id": i, "lat": v.lat, "lon": v.lon, "h": v.height, "t": v.t, "src": v.src, "vcp": v.vcp,
+                             "elevs": [round(s.elev, 2) for s in v.for_field(field)]})
+        if not vols:
+            raise KeyError(why[0] if why else "No radar volume near that time")
+        q = level2.build(vols, field, lat, lon, km, n, nz, ztop)
+        f = level2.FIELDS[field]
+        return pack({"kind": "vol", "field": field, "name": f["name"], "unit": f["unit"], "lo": f["lo"], "step": f["step"],
+                     "lat": lat, "lon": lon, "km": km, "n": n, "nz": nz, "ztop": ztop, "radars": used}, q)
+    key = ("r3d", 1, edex.HOST, tuple(ids), t, field, lat, lon, km, n, nz, ztop)
+    if time.time() * 1000 - t > 30 * 60e3:
+        return cached_bin(key, go)
+    # Neighbouring radars' volumes for a recent time may still be arriving.
+    return Response(edex.cache.get(key, 120, go), media_type="application/octet-stream", headers={"Cache-Control": "max-age=60"})
+
+
+@app.get("/api/r3d/terrain")
+def r3d_terrain(lat: float = Query(..., ge=-90, le=90), lon: float = Query(..., ge=-180, le=180), km: int = Query(240, ge=40, le=800), n: int = Query(256, ge=32, le=512)):
+    _r3d()
+    lat, lon = round(lat, 3), round(lon, 3)
+    return cached_bin(("r3dterr", 1, edex.HOST, lat, lon, km, n), lambda: pack({"kind": "terrain", "lat": lat, "lon": lon, "km": km, "n": n}, level2.terrain(lat, lon, km, n)))
 
 
 # ---------------------------------------------------------------- points

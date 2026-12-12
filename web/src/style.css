@@ -59,3 +59,14 @@ button,select,input,textarea{font:inherit;color:inherit}:focus-visible{outline:2
 .compact .status .host{display:none}.compact .toolbar button[title^="Loop"]{font-size:16px;line-height:1}
 .compact .toolbar.expanded .frame{flex:none;padding:0 4px}
 .vcpbadge{position:absolute;height:24px;line-height:22px;padding:0 7px;border:1px solid #000;background:rgba(0,0,0,.7);color:#fff;font:600 11px "JetBrains Mono",Menlo,monospace;white-space:nowrap;pointer-events:auto;cursor:default}.display.dense .vcpbadge{display:none}
+/* 3D Radar perspective */
+#app.p3d{grid-template-rows:auto 1fr auto}#app.p3d>.toolbar,#app.p3d>.work{display:none}#app:not(.p3d)>.r3d{display:none}
+.r3d{display:flex;flex-direction:column;min-height:0}.r3dwork{flex:1;display:grid;grid-template-columns:1fr auto;min-height:0}
+.r3dmain{display:flex;flex-direction:column;min-width:0;min-height:0}.r3dview{position:relative;flex:1;min-height:0;background:#090b0f;overflow:hidden}
+.r3dview canvas{position:absolute;inset:0;width:100%;height:100%}.r3dov{touch-action:none;cursor:grab}.r3dov:active{cursor:grabbing}.r3dview.picking .r3dov{cursor:crosshair}
+.r3dside{width:270px;overflow:auto;background:var(--bg);border-left:1px solid var(--line);display:flex;flex-direction:column}.r3dside[hidden]{display:none}
+.r3dsec{display:flex;flex-direction:column;gap:6px;padding:8px;border-bottom:1px solid var(--line)}.r3dsec select,.r3dsec input[type=number],.r3dsec input[type=text]{background:var(--bg3);border:1px solid var(--line);border-radius:3px;padding:2px 6px;min-height:24px;max-width:150px}
+.r3dsec button{background:var(--bg3);border:1px solid var(--line);border-radius:3px;padding:3px 8px}.r3dsec input[type=range]{width:100%}.r3drow{display:flex;justify-content:space-between;align-items:center;gap:6px}
+.r3dxs{height:34%;min-height:150px;display:flex;flex-direction:column;border-top:1px solid #5b5f66;background:var(--bg)}.r3dxs[hidden]{display:none}.r3dxs .sndctl{padding:4px 8px;gap:10px}.r3dxs .sndplot{flex:1}.r3dxs canvas{position:absolute;inset:0}
+.r3d .toolbar .frame{min-width:260px}
+@media(max-width:700px){.r3dwork{grid-template-columns:1fr}.r3dside{position:absolute;right:0;top:0;bottom:0;z-index:4;width:min(270px,85vw)}.r3dwork{position:relative}}

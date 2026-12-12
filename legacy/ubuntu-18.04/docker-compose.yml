@@ -16,6 +16,8 @@ services:
       EDEX_HOST: ${EDEX_HOST:-edex-cloud.unidata.ucar.edu}
       WORKERS: ${WORKERS:-4}
       CACHE_MB: ${CACHE_MB:-1500}
+      # 1 turns on the 3D Radar perspective (downloads NEXRAD Level II from AWS, not EDEX)
+      RADAR3D: ${RADAR3D:-0}
     volumes:
       - cache:/app/server/cache
     mem_limit: ${MEM_LIMIT:-3g}   # about 0.6 GB idle; 12 full MRMS grids at once peaked near 2.2 GB
