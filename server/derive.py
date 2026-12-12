@@ -267,8 +267,11 @@ def raob(station, ref):
         sfc = max((p for p, h in hts.items() if elev is not None and abs(h - elev) < 3), default=None)
         if sfc:
             lv = [l for l in lv if l[0] <= sfc + .05]
-    if len(lv) < 5:
-        raise KeyError("not enough levels in this sounding")
+    if not lv:
+        # EDEX keeps a record for every launch, but now and then the report in it has no levels at all.
+        raise KeyError("this launch's report is empty in EDEX" + (" (winds only)" if wind else ""))
+    if len(lv) < 2:
+        raise KeyError("this launch's report has only one temperature level")
     # Hypsometric heights from the surface so every level has one.
     z = [elev or 0.0]
     for a, b in zip(lv, lv[1:]):
@@ -286,7 +289,10 @@ def raob(station, ref):
             v = float(np.interp(h, [q[0] for q in pts], [q[1][1] for q in pts]))
         out.append({"p": round(l[0], 1), "z": round(h, 1), "t": round(l[1], 2), "td": None if l[2] is None else round(l[2], 2),
                     "u": u, "v": v})
-    return {"title": f"{name} RAOB", "ref": ref, "fcst": 0, "lon": pos and pos[0], "lat": pos and pos[1], "levels": out}
+    # Partial: the balloon stopped early (or the report was cut short) below 300 mb.
+    top = lv[-1][0]
+    return {"title": f"{name} RAOB", "ref": ref, "fcst": 0, "lon": pos and pos[0], "lat": pos and pos[1], "levels": out,
+            "partial": bool(top > 300), "top": round(top, 1)}
 
 
 MAN_LEVELS = (1000, 925, 850, 700, 500, 400, 300, 250, 200, 150, 100)

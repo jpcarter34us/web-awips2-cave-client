@@ -7,7 +7,9 @@ import { VIEW_DEFAULT, checkView, coversView, stdKm, zoomView, type SkewGeo, typ
 import { niceInterval } from './geom.ts';
 import { Pinch, Taps } from './gesture.ts';
 
-interface Snd { title: string; ref: number; fcst: number; lat: number; lon: number; levels: Lev[]; fcsts?: number[] }
+interface Snd { title: string; ref: number; fcst: number; lat: number; lon: number; levels: Lev[]; fcsts?: number[];
+  /** Observed soundings that stop below 300 mb, and the top pressure reached. */
+  partial?: boolean; top?: number }
 export const SND_MODELS = ['RAP13', 'HRRR', 'GFS20', 'AIGFS', 'RRFS-NA'];
 let view: View = (() => { try { return checkView(JSON.parse(localStorage.getItem('skewtView') ?? '{}')); } catch { return { ...VIEW_DEFAULT }; } })();
 // The open NSHARP window follows the main loop's frame time when "Follow loop" is on.
@@ -66,14 +68,25 @@ export function openSounding(o: { station?: string; model?: string; lat?: number
     const me2 = ++seq; busy = !data; err = ''; draw();
     try {
       let d: Snd;
-      if (st.station) { const t = await json<number[]>('raob/times' + q({ station: st.station })); if (!st.ref || !t.includes(st.ref)) st.ref = t[t.length - 1]; if (!st.ref) throw new Error('no soundings for this station'); times = t.slice(-12).reverse(); d = await getSnd('raob/data' + q({ station: st.station, ref: st.ref })); }
+      fellBack = '';
+      if (st.station) {
+        const t = await json<number[]>('raob/times' + q({ station: st.station })); if (!st.ref || !t.includes(st.ref)) st.ref = t[t.length - 1]; if (!st.ref) throw new Error('no soundings for this station'); times = t.slice(-12).reverse();
+        try { d = await getSnd('raob/data' + q({ station: st.station, ref: st.ref })); }
+        catch (e) {
+          // A launch's report can be empty in EDEX (a few a day): show the last one before it with data, and say so.
+          if (!/empty|only one/.test((e as Error).message)) throw e;
+          const older = t.filter(x => x < st.ref!).slice(-4).reverse(); let got: Snd | null = null, used = 0;
+          for (const r of older) { try { got = await getSnd('raob/data' + q({ station: st.station, ref: r })); used = r; break; } catch { /* try the one before */ } }
+          if (!got) throw e; fellBack = `The ${zlabel(st.ref)} report is empty in EDEX`; st.ref = used; d = got;
+        }
+      }
       else d = await getSnd('modelsounding' + q({ model: st.model!, lat: st.lat!, lon: st.lon!, ref: st.ref ?? 0, fcst: st.fcst ?? 0 }));
       if (me2 !== seq) return; data = d; st.fcst = d.fcst; if (!st.station) st.ref = d.ref;
     } catch (e) { if (me2 !== seq) return; err = (e as Error).message; data = null; }
     busy = false; void controls(); draw();
     if (!synced && data && lastValid) { synced = true; me.sync(lastValid); } // line up with the loop once the run is known
   }
-  let times: number[] = [];
+  let times: number[] = [], fellBack = '';
   async function controls() {
     const stations = await cachedJson<{ id: string; name: string }[]>('raob/stations').catch(() => []);
     const src = select([['obs', 'Observed (RAOB)'], ...SND_MODELS.map(m => [m, m] as [string, string])], st.station ? 'obs' : st.model!, v => {
@@ -110,7 +123,7 @@ export function openSounding(o: { station?: string; model?: string; lat?: number
   }
   function draw() {
     const W = cv.parentElement!.clientWidth, H = cv.parentElement!.clientHeight, d = devicePixelRatio || 1; if (W < 50) return; cv.width = W * d; cv.height = H * d; cv.style.width = W + 'px'; cv.style.height = H + 'px';
-    const c = cv.getContext('2d')!; c.scale(d, d); c.fillStyle = '#000'; c.fillRect(0, 0, W, H); msg.textContent = busy ? 'Loading sounding from EDEX...' : err ? `Could not load: ${err}` : '';
+    const c = cv.getContext('2d')!; c.scale(d, d); c.fillStyle = '#000'; c.fillRect(0, 0, W, H); msg.textContent = busy ? 'Loading sounding from EDEX...' : err ? `Could not load: ${err}${/empty|only one/.test(err) ? '. Pick an earlier time.' : ''}` : '';
     if (!data) { tbl.replaceChildren(); return; }
     const { pt: PT, pb: PB, tmin: TMIN, tmax: TMAX } = cur(), L = data.levels, A = analyze(L), hodo = Math.min(230, W * .34), x0 = 42, x1 = W - 34, y0 = 24, y1 = H - 24;
     const Y = (p: number) => y0 + (y1 - y0) * Math.log(p / PT) / Math.log(PB / PT), skew = (x1 - x0) * .62, X = (t: number, p: number) => x0 + (x1 - x0) * (t - TMIN) / (TMAX - TMIN) + skew * (1 - (Y(p) - y0) / (y1 - y0));
@@ -136,6 +149,8 @@ export function openSounding(o: { station?: string; model?: string; lat?: number
     for (const [n, p] of [['LCL', PP.lcl.p], ['LFC', PP.lfc], ['EL', PP.el]] as const) if (p && p >= PT && p <= PB) { c.strokeStyle = c.fillStyle = '#00e5e5'; c.lineWidth = 1.5; c.beginPath(); c.moveTo(x1 - 62, Y(p)); c.lineTo(x1 - 38, Y(p)); c.stroke(); c.textAlign = 'right'; c.fillText(n, x1 - 66, Y(p)); }
     c.strokeStyle = '#fff'; c.lineWidth = 1.1; let ly = 1e9; for (const l of L) if (l.u !== null && l.v !== null && l.p >= PT && l.p <= PB && ly - Y(l.p) > 13) { ly = Y(l.p); barb(c, x1 + 12, ly, Math.atan2(-l.u, -l.v), Math.hypot(l.u, l.v), 22); }
     c.fillStyle = '#fff'; c.textAlign = 'left'; c.font = '600 13px system-ui'; c.fillText(`${data.title}  ${zlabel(data.ref)}${data.fcst ? `  F${String(data.fcst / 3600).padStart(3, '0')} valid ${zlabel(data.ref + data.fcst * 1000)}` : st.station ? '' : '  F000'}`, x0, 12);
+    const notes = [data.partial ? `Partial sounding: data to ${Math.round(data.top ?? 0)} mb only` : '', fellBack].filter(Boolean);
+    if (notes.length) { const tw = c.measureText(`${data.title}  ${zlabel(data.ref)}`).width; c.fillStyle = '#ffb066'; c.font = '12px system-ui'; c.fillText(notes.join('. '), x0 + tw + 16, 12); c.fillStyle = '#fff'; c.font = '600 13px system-ui'; }
     if (zv) { c.font = '11px system-ui'; c.textAlign = 'left'; const t = `Zoomed ${PB.toFixed(0)}-${PT.toFixed(0)} mb, ${TMIN.toFixed(0)} to ${TMAX.toFixed(0)}°C  (double-click to reset)`; c.fillStyle = 'rgba(0,0,0,.75)'; c.fillRect(x0 + 1, y1 - 19, c.measureText(t).width + 8, 17); c.fillStyle = '#ffd24a'; c.fillText(t, x0 + 5, y1 - 10); }
     if (hodoOn) drawHodo(c, L, A, x1 - hodo - 42, y0 + 4, hodo); else hg = null; table(A, L); hover();
   }
