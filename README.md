@@ -201,7 +201,10 @@ menu gains **View in 3D Radar**, which opens the nearest radar centred on the cl
 - **Sample** (S) shows the value under the cursor with its height above sea level and ground, position, the nearest
   radar's range and beam elevation, and which tilts the point lies between.
 - **Cross Section** (X): click two points on the ground. A vertical slice appears in the 3D view, and a panel below
-  plots distance against height with a hover readout.
+  plots distance against height with a hover readout, marked in the 3D view as a dashed line up from the ground.
+  - **Move the line** to sample nearby: drag its end handles or its middle one in the 3D view, or use the panel's
+    buttons (shift left or right of A→B, slide toward A or B, turn 5°) with a step of 0.5-10 in the distance unit.
+    Keys: Shift+arrows shift and slide, `[` and `]` turn.
 - **Storm tools** (settings panel):
   - **0 °C and −20 °C levels** are drawn as rings round the box and dashed lines on cross sections. They come from the
     RAP13 sounding at the box centre. EDEX keeps only recent runs, so for past cases type them in.
@@ -217,6 +220,13 @@ menu gains **View in 3D Radar**, which opens the nearest radar centred on the cl
     The tracks are this view's own, not the RPG's STI.
   - **Storm motion** for storm-relative velocity: from the tracked cells (load reflectivity first; the last motion is
     remembered), the model's Bunkers right mover, or typed.
+  - **Winds**: pick a model (RAP, HRRR, NAM 12 km, GFS or RRFS) for its pressure-level winds, from the run valid
+    nearest the frame (EDEX keeps about a day and a half). With **Model wind in Sample** the readout adds the wind at
+    the sampled point and height, and a barb there turned to the view. **Model winds on cross section** draws columns
+    of barbs along the line (north up, as in D2D). **Radar VWP** adds the radar's VAD Wind Profile from EDEX, within 15
+    minutes of the frame, in cyan: in the sample, and on the section where the line passes nearest the radar. **VWP
+    barbs above the radar** stands the profile up over the radar in the 3D view. Model profiles are taken on a
+    quarter-degree grid (about 25 km).
 - **Time**: the loop holds the last 1-12 volumes and checks for new data every 30 seconds. When D2D is not on its latest frame,
   the loop ends at D2D's time. **Past case (UTC)** in the settings reviews any date in the Level II archive, which goes
   back to the 1990s.

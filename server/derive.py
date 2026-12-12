@@ -391,7 +391,9 @@ def cloud_tile(lat0, lon0, valid, size=2.0):
     raise KeyError(err)
 
 
-def model_sounding(model, lat, lon, ref, fcst):
+def model_sounding(model, lat, lon, ref, fcst, valid=0):
+    """Model profile at a point. valid (ms) picks the run and forecast hour nearest that time instead (the newest run
+    when two are as near), within 90 minutes."""
     lv = [l for l in edex.levels("grid", model, "T") if str(l).endswith("MB") and "_" not in str(l)
           and 100 <= float(str(l)[:-2]) <= 1050]
     if not lv:
@@ -399,9 +401,15 @@ def model_sounding(model, lat, lon, ref, fcst):
     anylev = min(lv, key=lambda l: abs(float(str(l)[:-2]) - 500))
     ts = edex.times("grid", model, "T", str(anylev))
     refs = sorted({edex.ref_ms(t) for t in ts})
-    if not ref:
-        ref = next((r for r in reversed(refs) if any(edex.ref_ms(t) == r and edex.fcst_s(t) == fcst for t in ts)), refs[-1])
-    t = edex.find_time(ts, ref, fcst)
+    if valid:
+        gap, _, t = min((abs(edex.ref_ms(x) + edex.fcst_s(x) * 1000 - valid), -edex.ref_ms(x), x) for x in ts)
+        if gap > 5400e3:
+            raise KeyError(f"EDEX has no {model} run valid near that time")
+        ref, fcst = edex.ref_ms(t), edex.fcst_s(t)
+    else:
+        if not ref:
+            ref = next((r for r in reversed(refs) if any(edex.ref_ms(t) == r and edex.fcst_s(t) == fcst for t in ts)), refs[-1])
+        t = edex.find_time(ts, ref, fcst)
 
     def get(d, ps, levels):
         r = edex.request("grid", model, ps, levels, box(lon - d, lat - d, lon + d, lat + d))
@@ -548,7 +556,7 @@ def wfos(cache):
     return sorted(out, key=lambda x: x["id"])
 
 
-def vwp(icao, hours=2.0):
+def vwp(icao, hours=2.0, t=0):
     """VAD Wind Profile (product 48) for the last few volumes.
 
     EDEX stores the RPG's VAD table in the record's ProductVals map: one entry per
@@ -557,11 +565,13 @@ def vwp(icao, hours=2.0):
     from dynamicserialize import DynamicSerializationManager as D
     from dynamicserialize.dstypes.com.raytheon.uf.common.dataplugin.radar.request import GetRadarDataRecordRequest
     now = int(time.time() * 1000)
+    if t:   # the profiles up to t (and a scan after it)
+        now = min(now, t + 600e3)
     q = GetRadarDataRecordRequest()
     q.setRadarId(icao)
     q.setProductCode(48)
     q.setPrimaryElevationAngle(0.0)
-    q.setTimeRange(edex.timerange(now - int(hours * 3600e3), now))
+    q.setTimeRange(edex.timerange(int(now - hours * 3600e3), int(now)))
     recs = edex.thrift().sendRequest(q).getData() or []
     dsm, out = D.DynamicSerializationManager(), []
     for rec in recs:

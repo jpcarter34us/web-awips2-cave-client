@@ -1,5 +1,5 @@
 import test from 'node:test'; import assert from 'node:assert/strict';
-import { FIELD_INFO, alphaOf, apiField, columns, dirSpd, envFrom, findCells, meanMotion, stopColor, stormRelative, trackCells, uvKt, type Cell, beamInfo, beamTo, clipLines, codeAt, codeValue, groundAt, gridProj, homeOrbit, invert, mul, neighbours, pick, rayAt, rayBox, rayZ, section, toScreen, valueCode, viewProj, KE, type Vol, type VolHeader } from '../src/r3dcalc.ts';
+import { FIELD_INFO, alphaOf, apiField, columns, dirSpd, envFrom, findCells, meanMotion, stopColor, stormRelative, trackCells, uvKt, type Cell, beamInfo, beamTo, clipLines, codeAt, codeValue, groundAt, gridProj, homeOrbit, invert, mul, neighbours, pick, rayAt, rayBox, rayZ, section, toScreen, valueCode, viewProj, KE, type Vol, type VolHeader, moveLine, windAt, vwpAt, windDirSpd, type XsLine } from '../src/r3dcalc.ts';
 const near = (a: number, b: number, e: number) => assert.ok(Math.abs(a - b) <= e, `${a} vs ${b}`);
 const hdr = (o: Partial<VolHeader> = {}): VolHeader => ({ field: 'REF', name: 'Reflectivity', unit: 'dBZ', lo: -32, step: .5, lat: 35, lon: -97, km: 100, n: 10, nz: 10, ztop: 10000, radars: [], ...o });
 /** A 10 x 10 x 10 grid over 100 km and 10 km: one 50 dBZ cell column at i=5, j=5 from 3 to 6 km, the rest "no echo". */
@@ -131,4 +131,20 @@ test('ground map colours step at their stops', () => {
 });
 test('the home view stands further back on narrow screens', () => {
   const wide = homeOrbit(240, 16, 1.6), tall = homeOrbit(240, 16, .45); assert.ok(tall.dist > wide.dist * 2); assert.ok(tall.pitch > wide.pitch);
+});
+test('cross-section lines shift, slide and turn, and stay in the box', () => {
+  const l: XsLine = [[-10, 0], [10, 0]], near = (a: number, b: number) => Math.abs(a - b) < 1e-9;
+  const r = moveLine(l, { side: 5 }, 50); assert.ok(near(r[0][1], -5) && near(r[1][1], -5) && near(r[0][0], -10)); // right of west→east is south
+  const s = moveLine(l, { along: 4 }, 50); assert.ok(near(s[0][0], -6) && near(s[1][0], 14));
+  const t = moveLine(l, { turn: 90 }, 50); assert.ok(near(t[0][0], 0) && near(t[0][1], 10) && near(t[1][1], -10)); // A (west) turns clockwise to the north
+  assert.equal(moveLine(l, { side: 60 }, 50), l);
+});
+test('winds interpolate by height from model levels and the VWP', () => {
+  const lev = [{ z: 1000, u: 0, v: -10 }, { z: 3000, u: -20, v: 0 }, { z: 5000, u: null, v: null }];
+  const [d, s] = windDirSpd(...windAt(lev, 2000)!); assert.ok(Math.abs(d - Math.atan2(10, 5) * 180 / Math.PI) < 1e-6 && Math.abs(s - Math.hypot(10, 5)) < 1e-6);
+  assert.equal(windAt(lev, 500), null); assert.deepEqual(windAt(lev, 600, 500), [0, -10]); assert.equal(windAt(lev, 4000), null);
+  const vwp = [{ h: 3000, dir: 180, spd: 20 }, { h: 5000, dir: 270, spd: 20 }, { h: 20000, dir: 270, spd: 50 }];
+  const m = vwpAt(vwp, 4000 * .3048)!; assert.ok(Math.abs(m[0] - 225) < 1e-6);
+  assert.ok(Math.abs(vwpAt(vwp, 20000 * .3048 + 200)![1] - 50) < 1e-6);
+  assert.equal(vwpAt(vwp, 12000 * .3048), null); // a 15 kft gap: no guess
 });

@@ -2,11 +2,11 @@
 // terrain and maps, with surfaces, slices, sampling, cross sections and a time loop.
 import { bin, cachedJson, json, q, type Feature } from './api.ts';
 import { cm, cmapBytes, cmapRGBA } from './style.ts';
-import { MAP_STYLES, zlabel } from './resources.ts';
+import { MAP_STYLES, barb, zlabel } from './resources.ts';
 import { device, field, h, range, select, type Item } from './ui.ts';
-import { DIST_UNITS, HT_UNITS, distUnit, fmtDist, fmtHt, htUnit, type DistUnit, type HtUnit } from './xscalc.ts';
+import { DIST_UNITS, HT_UNITS, M_PER, distUnit, fmtDist, fmtHt, htUnit, type DistUnit, type HtUnit } from './xscalc.ts';
 import { distAz } from './proj.ts';
-import { FIELD_INFO, GROUND, alphaOf, apiField, invert, beamInfo, clipLines, codeValue, columns, dirSpd, envFrom, findCells, groundAt, groundValue, gridProj, homeOrbit, isField, meanMotion, neighbours, pick, rayAt, rayZ, section, stopColor, stormRelative, toScreen, trackCells, uvKt, type Cell, type Columns, type Env, type Field, type GroundKind, type Orbit, type Track, type Transfer, type Vol, type VolHeader } from './r3dcalc.ts';
+import { FIELD_INFO, GROUND, alphaOf, apiField, invert, beamInfo, clipLines, codeValue, columns, dirSpd, envFrom, findCells, groundAt, groundValue, gridProj, homeOrbit, isField, meanMotion, neighbours, pick, rayAt, rayZ, section, stopColor, stormRelative, toScreen, trackCells, uvKt, moveLine, vwpAt, windAt, windDirSpd, D2R, type XsLine, type Cell, type Columns, type Env, type Field, type GroundKind, type Orbit, type Track, type Transfer, type Vol, type VolHeader } from './r3dcalc.ts';
 import { analyze, type Lev } from './thermo.ts';
 import { Renderer3D, type Slice } from './r3dgl.ts';
 import type { WorkReq } from './r3dworker.ts';
@@ -43,12 +43,17 @@ interface Cfg {
   /** Storm motion for storm-relative velocity: tracked cells, the model's Bunkers right mover, or typed (from deg, kt). */
   motion: { src: 'track' | 'bunkers' | 'manual'; dir: number; spd: number };
   ground: GroundKind; tracks: boolean;
+  /** Cross-section nudge step, in the distance unit. */
+  xsStep: number;
+  /** Winds: the model to sample, and where to show them. */
+  wind: { model: string; sample: boolean; xs: boolean; vwp: boolean; vwp3d: boolean };
 }
 const DEF: Cfg = { site: '', field: 'REF', km: 240, ztop: 16000, quality: 'normal', stitch: 2, frames: 6, render: 'both', light: true, exag: 3, tf: {}, iso: {}, cappi: { on: false, km: 3 }, ew: { on: false, km: 0 }, ns: { on: false, km: 0 }, maps: ['states', 'county', 'interstate'], side: true, centre: null, caseTime: null,
-  env: { src: 'model', z0: 4000, z20: 7000 }, levels: true, motion: { src: 'track', dir: 240, spd: 30 }, ground: 'none', tracks: true };
+  env: { src: 'model', z0: 4000, z20: 7000 }, levels: true, motion: { src: 'track', dir: 240, spd: 30 }, ground: 'none', tracks: true, xsStep: 2,
+  wind: { model: 'RAP13', sample: false, xs: false, vwp: false, vwp3d: false } };
 /** Phones and small tablets: lighter grids, fewer frames, the panel closed until asked for. */
 const small = () => device.kind === 'phone' || (device.touch && Math.min(innerWidth, innerHeight) < 820);
-function loadCfg(): Cfg { try { const saved = localStorage.getItem('r3d'), c = { ...DEF, ...(saved ? {} : small() ? { quality: 'low', frames: 4, side: false, km: 160 } : {}), ...JSON.parse(saved ?? '{}') } as Cfg; if (!isField(c.field)) c.field = 'REF'; if (!(c.quality in QUAL)) c.quality = 'normal'; if (!(c.ground in GROUND)) c.ground = 'none'; c.env = { ...DEF.env, ...c.env }; c.motion = { ...DEF.motion, ...c.motion }; return c; } catch { return { ...DEF }; } }
+function loadCfg(): Cfg { try { const saved = localStorage.getItem('r3d'), c = { ...DEF, ...(saved ? {} : small() ? { quality: 'low', frames: 4, side: false, km: 160 } : {}), ...JSON.parse(saved ?? '{}') } as Cfg; if (!isField(c.field)) c.field = 'REF'; if (!(c.quality in QUAL)) c.quality = 'normal'; if (!(c.ground in GROUND)) c.ground = 'none'; c.env = { ...DEF.env, ...c.env }; c.motion = { ...DEF.motion, ...c.motion }; c.wind = { ...DEF.wind, ...c.wind }; if (!WIND_MODELS.some(m => m[0] === c.wind.model)) c.wind.model = 'RAP13'; return c; } catch { return { ...DEF }; } }
 interface Frame { t: number; vol: Vol | null; err: string | null; busy: boolean;
   /** Reflectivity: column products (and the levels they used) and cells. Storm-relative velocity: the plain velocity codes. */
   cols?: Columns; colsKey?: string; cells?: Cell[]; raw?: Uint8Array;
@@ -57,13 +62,20 @@ interface Frame { t: number; vol: Vol | null; err: string | null; busy: boolean;
 const LEVEL_RGB: [number, number, number][] = [[.31, .82, 1], [1, .42, .84]], LEVEL_CSS = ['#4fd1ff', '#ff6bd6'];
 /** Model soundings EDEX keeps a day or two of: past cases need typed levels. */
 const MODEL_DAYS = 1.5;
+/** Models whose pressure-level winds the sample and cross section can use. */
+export const WIND_MODELS: [string, string][] = [['RAP13', 'RAP (13 km)'], ['HRRR', 'HRRR'], ['NAM12', 'NAM (12 km)'], ['GFS20', 'GFS (20 km)'], ['RRFS-NA', 'RRFS']];
+interface WindProf { levels: Lev[]; valid: number }
+interface VwpTime { t: number; levels: { h: number; dir: number; spd: number }[] }
 const hhmm = (ms: number) => { const d = new Date(ms); return `${String(d.getUTCHours()).padStart(2, '0')}${String(d.getUTCMinutes()).padStart(2, '0')}Z`; };
 
 export class Radar3D {
   el: HTMLElement; private cfg = loadCfg(); private r: Renderer3D; private gl: HTMLCanvasElement; private ov: HTMLCanvasElement; private view: HTMLElement; private side: HTMLElement; private bar: HTMLElement;
   private frames: Frame[] = []; private idx = -1; private gen = 0; private shown: Vol | null = null; private orbit: Orbit = homeOrbit(240, 16); private looping = false; private loopT = 0; private dirty = true; private fast = false; private fastT = 0;
   private terr: Int16Array | null = null; private terrN = 0; private terrKey = ''; private mapKey = ''; private vp: Float32Array | null = null; private src = ''; private msg = '';
-  sampling = false; private hover: [number, number] | null = null; private picking: 'xs' | 'centre' | null = null; private xsA: [number, number] | null = null; private xsLine: [[number, number], [number, number]] | null = null;
+  sampling = false; private hover: [number, number] | null = null; private picking: 'xs' | 'centre' | null = null; private xsA: [number, number] | null = null; private xsLine: XsLine | null = null; private xsDrag: { kind: 'a' | 'b' | 'move'; from: [number, number]; line: XsLine } | null = null; private xsMark: [number, number, number] | null = null;
+  /** Model profiles by model, place (0.1°) and half hour: the profile, null when there is none, 'wait' while loading. */
+  private winds = new Map<string, WindProf | null | 'wait'>(); private windErr = new Map<string, string>();
+  private vwps = new Map<string, VwpTime[] | null | 'wait'>();
   private xsEl: HTMLElement; private xsCv: HTMLCanvasElement; private dunit: DistUnit = distUnit(localStorage.getItem('xsDist')); private hunit: HtUnit = htUnit(localStorage.getItem('xsHt'));
   private active = false; private viewed = false; private waiting = false; private refreshT = 0; private anchor: number | null = null; private frameLbl = h('span', { class: 'frame' }); private playBtn: HTMLButtonElement; private sampBtn: HTMLButtonElement; private xsBtn: HTMLButtonElement;
   private model: { env: Env | null; rm: [number, number] | null; label: string } | null = null; private modelKey = ''; private modelErr = '';
@@ -314,6 +326,11 @@ export class Radar3D {
       field('Ground map', select(Object.entries({ none: 'None', ...Object.fromEntries(Object.entries(GROUND).map(([k, g]) => [k, g.name])) }) as [string, string][], c.ground, v => { c.ground = v as GroundKind; this.save(); this.groundKey = ''; this.redraw(); })),
       chk('Cell tracks', c.tracks, v => { c.tracks = v; this.save(); this.redraw(); }, 'The strongest cells (50 dBZ or VIL 20 kg/m² or more), followed through the loop'),
       refl ? null : h('span', { class: 'hint' }, 'Ground maps and cell tracks come from reflectivity.'),
+      field('Winds from', select(WIND_MODELS, c.wind.model, v => { c.wind.model = v; this.save(); this.redraw(); if (this.xsLine) this.drawXs(); })),
+      chk('Model wind in Sample', c.wind.sample, v => { c.wind.sample = v; this.save(); this.redraw(); }, 'The model wind at the sampled point and height, valid nearest the frame time'),
+      chk('Model winds on cross section', c.wind.xs, v => { c.wind.xs = v; this.save(); if (this.xsLine) this.drawXs(); }),
+      chk('Radar VWP in Sample and cross section', c.wind.vwp, v => { c.wind.vwp = v; this.save(); this.redraw(); if (this.xsLine) this.drawXs(); }, "The radar's VAD Wind Profile (from EDEX) nearest the frame time"),
+      chk('VWP barbs above the radar', c.wind.vwp3d, v => { c.wind.vwp3d = v; this.save(); this.redraw(); }),
       field('Storm motion', select([['track', 'Tracked cells'], ['bunkers', 'Bunkers right mover'], ['manual', 'Typed']], c.motion.src, v => set(() => { c.motion.src = v as Cfg['motion']['src']; }))),
       c.motion.src === 'manual' ? h('div', { class: 'r3drow' }, h('span', { class: 'hint' }, 'From °'), num(c.motion.dir, 5, x => set(() => { c.motion.dir = (x % 360 + 360) % 360; })), h('span', { class: 'hint' }, 'kt'), num(c.motion.spd, 1, x => set(() => { c.motion.spd = Math.max(0, x); }))) : null,
       this.motionHint,
@@ -399,7 +416,13 @@ export class Radar3D {
     const nn = S([0, H, 0]); if (nn) { x.fillStyle = '#e8e8e8'; x.textAlign = 'center'; x.fillText('N', nn[0], nn[1] - 10); }
     x.textAlign = 'left';
     for (const r of v?.h.radars ?? []) { const [a, b] = p.fwd(r.lon, r.lat); const s = S([a / 1000, b / 1000, (r.h / 1000 + 1.3) * c.exag]); if (s && Math.abs(a / 1000) <= H && Math.abs(b / 1000) <= H) { x.fillStyle = '#fff'; x.fillText(r.id.toUpperCase(), s[0] + 4, s[1]); } }
-    if (this.xsLine) for (const [i, e] of this.xsLine.entries()) { const s = S([e[0], e[1], top]); if (s) { x.fillStyle = '#ffd24a'; x.fillText(i ? 'B' : 'A', s[0] + 4, s[1]); } }
+    if (this.xsLine) {
+      // Labels at the top; handles on the ground to drag the ends, or the middle to move the whole line.
+      for (const [i, e] of this.xsLine.entries()) { const s = S([e[0], e[1], top]); if (s) { x.fillStyle = '#ffd24a'; x.fillText(i ? 'B' : 'A', s[0] + 4, s[1]); } }
+      for (const hd of this.xsHandles()) { x.fillStyle = hd.kind === 'move' ? 'rgba(255,210,74,.85)' : '#ffd24a'; x.strokeStyle = '#000'; x.beginPath(); if (hd.kind === 'move') x.arc(hd.s[0], hd.s[1], 5, 0, 7); else x.rect(hd.s[0] - 5, hd.s[1] - 5, 10, 10); x.fill(); x.stroke(); }
+    }
+    if (c.wind.vwp3d && v) this.vwpColumn(x, v, S);
+    if (this.xsMark) { const m = this.xsMark, s = S([m[0], m[1], m[2] / 1000 * c.exag]), g = S([m[0], m[1], this.ground(m[0], m[1]) / 1000 * c.exag]); if (s && g) { x.strokeStyle = '#fff'; x.setLineDash([3, 3]); x.beginPath(); x.moveTo(...g); x.lineTo(...s); x.stroke(); x.setLineDash([]); x.beginPath(); x.arc(s[0], s[1], 5, 0, 7); x.stroke(); } }
     if (this.xsA && this.picking === 'xs') { const s = S([this.xsA[0], this.xsA[1], this.ground(...this.xsA) / 1000 * c.exag]); if (s) { x.fillStyle = '#ffd24a'; x.beginPath(); x.arc(s[0], s[1], 4, 0, 7); x.fill(); x.fillText('A', s[0] + 6, s[1]); } }
     // Legend
     x.textAlign = 'right'; const f = this.frames[this.idx], lines: [string, string][] = [];
@@ -452,6 +475,83 @@ export class Radar3D {
     x.textAlign = 'left'; x.fillStyle = '#ddd'; x.fillText(`${g.name} (${g.unit === 'kft' && this.hunit === 'km' ? 'kft' : g.unit})`, 10, y0 - 12);
     stops.forEach(([v, col], i) => { const y = y0 + (stops.length - 1 - i) * 16; x.fillStyle = col; x.fillRect(10, y, bw, 14); x.fillStyle = '#ddd'; x.fillText(`${v}+`, 10 + bw + 6, y + 7); });
   }
+  /** Screen positions of the section line's handles: the two ends and the middle, on the ground. */
+  private xsHandles(): { kind: 'a' | 'b' | 'move'; s: [number, number] }[] {
+    const l = this.xsLine, vp = this.vp; if (!l || !vp) return []; const w = this.view.clientWidth, ht = this.view.clientHeight, ex = this.cfg.exag;
+    const at = (p: [number, number]) => toScreen(vp, [p[0], p[1], this.ground(p[0], p[1]) / 1000 * ex + .05], w, ht);
+    const m: [number, number] = [(l[0][0] + l[1][0]) / 2, (l[0][1] + l[1][1]) / 2];
+    return ([['a', l[0]], ['b', l[1]], ['move', m]] as const).map(([kind, p]) => ({ kind, s: at(p) })).filter((q): q is { kind: 'a' | 'b' | 'move'; s: [number, number] } => !!q.s);
+  }
+  /** Shift, slide or turn the section line by the step (or degrees). */
+  private nudgeXs(op: { side?: number; along?: number; turn?: number }) {
+    if (!this.xsLine) return; const k = this.cfg.xsStep * M_PER[this.dunit] / 1000;
+    const n = moveLine(this.xsLine, { side: (op.side ?? 0) * k, along: (op.along ?? 0) * k, turn: op.turn }, this.cfg.km / 2);
+    if (n === this.xsLine) { this.deps.toast('That would take the line outside the box'); return; } this.xsLine = n; this.drawXs(); this.redraw();
+  }
+  /** The frame on screen's time. */
+  private frameTime() { return this.frames[this.idx]?.t ?? null; }
+  /** Model profile near a point at a time: undefined while it loads (a redraw follows), null when there is none. */
+  private windProfile(lat: number, lon: number, t: number): WindProf | null | undefined {
+    // A quarter-degree grid of profiles (about 25 km), at most four requests at a time.
+    const m = this.cfg.wind.model, la = (Math.round(lat * 4) / 4).toFixed(2), lo = (Math.round(lon * 4) / 4).toFixed(2), k = `${m},${la},${lo},${Math.round(t / 1800e3)}`, hit = this.winds.get(k);
+    if (hit === 'wait') return undefined; if (hit !== undefined) return hit;
+    if (Date.now() - t > MODEL_DAYS * 864e5) { this.winds.set(k, null); this.windErr.set(m, 'no model data this old'); return null; }
+    if ([...this.winds.values()].filter(v => v === 'wait').length >= 4) return undefined;
+    this.winds.set(k, 'wait');
+    json<{ ref: number; fcst: number; levels: Lev[] }>('modelsounding' + q({ model: m, lat: la, lon: lo, valid: Math.round(t) }))
+      .then(d => { this.winds.set(k, { levels: d.levels, valid: d.ref + d.fcst * 1000 }); this.windErr.delete(m); }, e => { this.winds.set(k, null); this.windErr.set(m, (e as Error).message.slice(0, 60)); })
+      .then(() => { if (this.winds.size > 400) this.winds.delete(this.winds.keys().next().value!); this.redraw(); if (this.xsLine) this.drawXs(); });
+    return undefined;
+  }
+  /** The main radar's VAD profile nearest a time (within 15 minutes); undefined while loading. */
+  private vwpNear(t: number): VwpTime | null | undefined {
+    const site = this.cfg.site, k = `${site},${Math.floor(t / 300e3)}`, hit = this.vwps.get(k);
+    if (hit === 'wait') return undefined;
+    if (hit === undefined) {
+      this.vwps.set(k, 'wait');
+      json<{ times: VwpTime[] }>('radar/vwp' + q({ icao: site, t: Math.round(t) })).then(d => { this.vwps.set(k, d.times); }, () => { this.vwps.set(k, null); })
+        .then(() => { if (this.vwps.size > 60) this.vwps.delete(this.vwps.keys().next().value!); this.redraw(); if (this.xsLine) this.drawXs(); });
+      return undefined;
+    }
+    const best = hit?.reduce<VwpTime | null>((b, x) => !b || Math.abs(x.t - t) < Math.abs(b.t - t) ? x : b, null);
+    return best && Math.abs(best.t - t) <= 900e3 ? best : null;
+  }
+  /** Readout lines for the winds at a point: [text, from deg, kt] (no barb when the wind is unknown). */
+  private windRows(lat: number, lon: number, zm: number): [string, number | null, number][] {
+    const t = this.frameTime(), w = this.cfg.wind, out: [string, number | null, number][] = []; if (t === null) return out;
+    if (w.sample) {
+      const pr = this.windProfile(lat, lon, t), name = WIND_MODELS.find(m => m[0] === w.model)?.[0] ?? w.model, uv = pr ? windAt(pr.levels, zm, 500) : null;
+      if (pr === undefined) out.push([`${name} wind: loading…`, null, 0]);
+      else if (!pr) out.push([`${name} wind: ${this.windErr.get(w.model) ?? 'not available'}`, null, 0]);
+      else if (!uv) out.push([`${name} ${hhmm(pr.valid)} wind: none at this height`, null, 0]);
+      else { const [d, sp] = windDirSpd(...uv); out.push([`${name} ${hhmm(pr.valid)} wind: ${String(Math.round(d)).padStart(3, '0')}° ${Math.round(sp)} kt`, d, sp]); }
+    }
+    if (w.vwp) {
+      const vw = this.vwpNear(t), id = this.cfg.site.toUpperCase(), at = vw ? vwpAt(vw.levels, zm) : null;
+      if (vw === undefined) out.push([`${id} VWP: loading…`, null, 0]);
+      else if (!vw) out.push([`${id} VWP: none within 15 min`, null, 0]);
+      else if (!at) out.push([`${id} VWP ${hhmm(vw.t)}: none at this height`, null, 0]);
+      else out.push([`${id} VWP ${hhmm(vw.t)}: ${String(Math.round(at[0])).padStart(3, '0')}° ${Math.round(at[1])} kt`, at[0], at[1]]);
+    }
+    return out;
+  }
+  /** Screen bearing of grid north at a grid point (radians clockwise from up). */
+  private northOnScreen(gx: number, gy: number, gz: number) {
+    const w = this.view.clientWidth, ht = this.view.clientHeight, a = toScreen(this.vp!, [gx, gy, gz], w, ht), b = toScreen(this.vp!, [gx, gy + 2, gz], w, ht);
+    return a && b ? Math.atan2(b[0] - a[0], -(b[1] - a[1])) : 0;
+  }
+  /** VWP barbs up a column above the main radar. */
+  private vwpColumn(x: CanvasRenderingContext2D, v: Vol, S: (q: [number, number, number]) => [number, number] | null) {
+    const t = this.frameTime(), r = v.h.radars.find(q => q.id === this.cfg.site) ?? v.h.radars[0]; if (t === null || !r) return; const vw = this.vwpNear(t); if (!vw) return;
+    const [rx, ry] = gridProj(v.h).fwd(r.lon, r.lat).map(m => m / 1000), ex = this.cfg.exag, b0 = S([rx, ry, r.h / 1000 * ex]); if (!b0) return;
+    let last = 1e9, topS: [number, number] | null = null; x.lineWidth = 1.3;
+    for (const l of [...vw.levels].sort((a, b) => a.h - b.h)) {
+      const zm = l.h * .3048; if (zm > v.h.ztop) break; const s = S([rx, ry, zm / 1000 * ex]); if (!s || Math.abs(last - s[1]) < 14) continue; last = s[1]; topS = s;
+      x.strokeStyle = '#7fe3ff'; barb(x, s[0], s[1], l.dir * D2R + this.northOnScreen(rx, ry, zm / 1000 * ex), l.spd, 20);
+    }
+    if (topS) { x.strokeStyle = 'rgba(127,227,255,.5)'; x.beginPath(); x.moveTo(...b0); x.lineTo(...topS); x.stroke(); x.fillStyle = '#7fe3ff'; x.textAlign = 'center'; x.fillText(`VWP ${hhmm(vw.t)}`, topS[0], topS[1] - 14); }
+    x.lineWidth = 1;
+  }
   private readout(x: CanvasRenderingContext2D, v: Vol, w: number, ht: number, p: ReturnType<typeof gridProj>) {
     const hit = this.pickAt(this.hover![0], this.hover![1]); if (!hit) return;
     const fi = FIELD_INFO[v.h.field], [lon, lat] = p.inv(hit.x * 1000, hit.y * 1000), g = this.ground(hit.x, hit.y), b = beamInfo(v.h, lon, lat, hit.zm);
@@ -467,10 +567,19 @@ export class Radar3D {
         rows.push(`VIL ${cols.vil[o].toFixed(0)} kg/m²${Number.isFinite(cols.mesh[o]) ? `, MESH ${(cols.mesh[o] / 25.4).toFixed(2)} in` : ''}`);
       }
     }
+    const wr = this.windRows(lat, lon, hit.zm), first = rows.length + (b ? 1 : 0);
     if (b) rows.push(`${b.id.toUpperCase()} ${fmtDist(b.km * 1000, this.dunit)}, beam ${b.elev.toFixed(1)}°: ${b.below === null ? `below the lowest tilt (${b.above?.toFixed(1)}°)` : b.above === null ? `above the top tilt (${b.below.toFixed(1)}°)` : `between ${b.below.toFixed(1)}° and ${b.above.toFixed(1)}° tilts`}`);
+    rows.push(...wr.map(r => r[0]));
     const [px, py] = this.hover!, lw = Math.max(...rows.map(r => x.measureText(r).width)) + 12, bx = Math.min(px + 16, w - lw - 4), by = Math.min(py + 16, ht - rows.length * 16 - 10);
-    x.shadowBlur = 0; x.fillStyle = 'rgba(0,0,0,.8)'; x.fillRect(bx, by, lw, rows.length * 16 + 6); x.textAlign = 'left'; x.fillStyle = '#fff'; rows.forEach((r, i) => x.fillText(r, bx + 6, by + 11 + i * 16));
-    const s = toScreen(this.vp!, [hit.x, hit.y, hit.zm / 1000 * this.cfg.exag], w, ht); if (s) { x.strokeStyle = '#fff'; x.beginPath(); x.arc(s[0], s[1], 4, 0, 7); x.stroke(); }
+    x.shadowBlur = 0; x.fillStyle = 'rgba(0,0,0,.8)'; x.fillRect(bx, by, lw, rows.length * 16 + 6); x.textAlign = 'left'; rows.forEach((r, i) => { x.fillStyle = i >= first ? (wr[i - first][0].includes('VWP') ? '#7fe3ff' : '#ffe08a') : '#fff'; x.fillText(r, bx + 6, by + 11 + i * 16); });
+    const gz = hit.zm / 1000 * this.cfg.exag, s = toScreen(this.vp!, [hit.x, hit.y, gz], w, ht);
+    if (s) {
+      x.strokeStyle = '#fff'; x.beginPath(); x.arc(s[0], s[1], 4, 0, 7); x.stroke();
+      // The winds at the point, as barbs turned to the view: model in yellow, VWP in cyan.
+      const nr = this.northOnScreen(hit.x, hit.y, gz); x.lineWidth = 1.6;
+      for (const [txt, d, sp] of wr) if (d !== null) { x.strokeStyle = txt.includes('VWP') ? '#7fe3ff' : '#ffe08a'; barb(x, s[0], s[1], d * D2R + nr, sp, 30); }
+      x.lineWidth = 1;
+    }
     this.deps.onHover?.([lon, lat]);
   }
   private pickAt(px: number, py: number) {
@@ -490,12 +599,19 @@ export class Radar3D {
   private drawXs() {
     const l = this.xsLine, v = this.shown; if (!l || !v) return; this.xsEl.hidden = false;
     if (!this.xsEl.firstChild) {
-      const ctl = h('div', { class: 'sndctl' }, h('b', {}, '3D cross section'), h('span', { class: 'hint xsinfo' }), h('button', { onclick: () => this.startXs() }, 'Close'));
+      const b = (t: string, title: string, f: () => void) => h('button', { title, 'aria-label': title, onclick: f }, t);
+      const steps = select(['0.5', '1', '2', '5', '10'].map(v => [v, v] as [string, string]), String(this.cfg.xsStep), v => { this.cfg.xsStep = +v; this.save(); }); steps.title = 'Step for moving the line';
+      const ctl = h('div', { class: 'sndctl' }, h('b', {}, '3D cross section'), h('span', { class: 'hint xsinfo' }),
+        h('span', { class: 'xsmove' }, b('◀', 'Shift the line left of A→B (Shift+Left)', () => this.nudgeXs({ side: -1 })), b('▶', 'Shift the line right of A→B (Shift+Right)', () => this.nudgeXs({ side: 1 })),
+          b('▲', 'Slide toward B (Shift+Up)', () => this.nudgeXs({ along: 1 })), b('▼', 'Slide toward A (Shift+Down)', () => this.nudgeXs({ along: -1 })),
+          b('⟲', 'Turn 5° anticlockwise ([)', () => this.nudgeXs({ turn: -5 })), b('⟳', 'Turn 5° clockwise (])', () => this.nudgeXs({ turn: 5 })), steps, h('span', { class: 'hint xsunit' })),
+        h('button', { onclick: () => this.startXs() }, 'Close'));
       const plot = h('div', { class: 'sndplot' }, this.xsCv); this.xsEl.append(ctl, plot);
-      this.xsCv.onpointermove = e => { const b = this.xsCv.getBoundingClientRect(); this.xsHover(e.clientX - b.left, e.clientY - b.top); }; this.xsCv.onpointerleave = () => this.drawXs();
+      this.xsCv.onpointermove = e => { const b = this.xsCv.getBoundingClientRect(); this.xsHover(e.clientX - b.left, e.clientY - b.top); }; this.xsCv.onpointerleave = () => { this.xsMark = null; this.drawXs(); this.redraw(); };
     }
     const p = gridProj(v.h), [a, b] = l, len = Math.hypot(b[0] - a[0], b[1] - a[1]) * 1000;
     const [lo1, la1] = p.inv(a[0] * 1000, a[1] * 1000), [lo2, la2] = p.inv(b[0] * 1000, b[1] * 1000), az = distAz(lo1, la1, lo2, la2)[1];
+    (this.xsEl.querySelector('.xsunit') as HTMLElement).textContent = this.dunit;
     (this.xsEl.querySelector('.xsinfo') as HTMLElement).textContent = `A ${la1.toFixed(2)}, ${lo1.toFixed(2)} → B ${la2.toFixed(2)}, ${lo2.toFixed(2)}: ${fmtDist(len, this.dunit, true)} toward ${Math.round((az + 360) % 360)}°`;
     const cv = this.xsCv, par = cv.parentElement!, w = par.clientWidth, ht = par.clientHeight, k = devicePixelRatio || 1; if (!w || !ht) return;
     cv.width = Math.round(w * k); cv.height = Math.round(ht * k); cv.style.width = w + 'px'; cv.style.height = ht + 'px';
@@ -515,14 +631,51 @@ export class Radar3D {
     x.textAlign = 'center'; for (let i = 0; i <= 5; i++) x.fillText(fmtDist(len * i / 5, this.dunit, true), g.x0 + (g.x1 - g.x0) * i / 5, g.y1 + 12);
     const env = this.cfg.levels ? this.env() : null;
     if (env) [env.z0, env.z20].forEach((z, i) => { if (z >= v.h.ztop) return; const y = g.y1 - z / v.h.ztop * (g.y1 - g.y0); x.strokeStyle = LEVEL_CSS[i]; x.setLineDash([6, 4]); x.beginPath(); x.moveTo(g.x0, y); x.lineTo(g.x1, y); x.stroke(); x.setLineDash([]); x.fillStyle = LEVEL_CSS[i]; x.textAlign = 'right'; x.fillText(i ? '−20 °C' : '0 °C', g.x1 - 4, y - 7); });
+    this.xsWinds(x, v, g, a, b, len);
     x.fillStyle = '#ffd24a'; x.textAlign = 'left'; x.fillText('A', g.x0 + 3, g.y0 + 8); x.textAlign = 'right'; x.fillText('B', g.x1 - 3, g.y0 + 8);
     (this.xsCv as any)._g = { g, len, a, b };
   }
+  /** Model wind barbs at a few columns along the section, and the radar's VWP where the line passes nearest it. North is up. */
+  private xsWinds(x: CanvasRenderingContext2D, v: Vol, g: { x0: number; x1: number; y0: number; y1: number }, a: [number, number], b: [number, number], len: number) {
+    const t = this.frameTime(), w = this.cfg.wind; if (t === null || (!w.xs && !w.vwp)) return;
+    const p = gridProj(v.h), Y = (zm: number) => g.y1 - zm / v.h.ztop * (g.y1 - g.y0), base = this.hunit === 'kft' ? 3 * 304.8 : 1000, step = base * Math.max(1, Math.ceil(22 / (base / v.h.ztop * (g.y1 - g.y0)))), notes: string[] = [];
+    const column = (X: number, at: (zm: number) => [number, number] | null, col: string) => {
+      x.strokeStyle = col; x.lineWidth = 1.2;
+      for (let zm = step; zm < v.h.ztop - step / 2; zm += step) { const fx = (X - g.x0) / (g.x1 - g.x0), gz = this.ground(a[0] + (b[0] - a[0]) * fx, a[1] + (b[1] - a[1]) * fx); if (zm < gz + 150) continue; const wd = at(zm); if (wd) barb(x, X, Y(zm), wd[0] * D2R, wd[1], 20); }
+      x.lineWidth = 1;
+    };
+    if (w.xs) {
+      const n = Math.max(2, Math.min(7, Math.round((g.x1 - g.x0) / 110))); let waiting = false, valid = 0;
+      for (let i = 0; i < n; i++) {
+        const f = (i + .5) / n, [lo, la] = p.inv((a[0] + (b[0] - a[0]) * f) * 1000, (a[1] + (b[1] - a[1]) * f) * 1000), pr = this.windProfile(la, lo, t);
+        if (pr === undefined) { waiting = true; continue; } if (!pr) continue; valid = pr.valid;
+        column(g.x0 + (g.x1 - g.x0) * f, zm => { const uv = windAt(pr.levels, zm, 500); return uv && windDirSpd(...uv); }, '#ffe08a');
+      }
+      notes.push(waiting ? `${w.model} winds loading…` : valid ? `${w.model} ${hhmm(valid)} winds` : `${w.model}: ${this.windErr.get(w.model) ?? 'no winds'}`);
+    }
+    if (w.vwp) {
+      const vw = this.vwpNear(t), r = v.h.radars.find(q => q.id === this.cfg.site) ?? v.h.radars[0];
+      if (vw && r) {
+        // Where the line passes nearest the radar.
+        const [rx, ry] = p.fwd(r.lon, r.lat).map(m => m / 1000), dx = b[0] - a[0], dy = b[1] - a[1], f = Math.max(0, Math.min(1, ((rx - a[0]) * dx + (ry - a[1]) * dy) / Math.max(1e-6, dx * dx + dy * dy)));
+        const off = Math.hypot(a[0] + dx * f - rx, a[1] + dy * f - ry) * 1000, X = g.x0 + (g.x1 - g.x0) * f;
+        x.strokeStyle = 'rgba(127,227,255,.35)'; x.setLineDash([2, 3]); x.beginPath(); x.moveTo(X, g.y0); x.lineTo(X, g.y1); x.stroke(); x.setLineDash([]);
+        // At the VWP's own heights, at least 16 px apart.
+        x.strokeStyle = '#7fe3ff'; x.lineWidth = 1.2; let last = 1e9;
+        for (const l of [...vw.levels].sort((p, q) => p.h - q.h)) { const y = Y(l.h * .3048); if (l.h * .3048 > v.h.ztop || last - y < 16) continue; last = y; barb(x, X, y, l.dir * D2R, l.spd, 20); }
+        x.lineWidth = 1;
+        notes.push(`${r.id.toUpperCase()} VWP ${hhmm(vw.t)}${off > 2000 ? ` (radar ${fmtDist(off, this.dunit)} off the line)` : ''}`);
+      } else notes.push(vw === undefined ? 'VWP loading…' : 'no VWP within 15 min');
+    }
+    x.textAlign = 'left'; x.font = '11px ' + getComputedStyle(document.body).getPropertyValue('--mono');
+    notes.forEach((n, i) => { x.fillStyle = n.includes('VWP') ? '#7fe3ff' : '#ffe08a'; x.fillText(n, g.x0 + 18, g.y0 + 22 + i * 14); });
+  }
   private xsHover(mx: number, my: number) {
     this.drawXs(); const st = (this.xsCv as any)._g, v = this.shown; if (!st || !v) return; const { g, len, a, b } = st;
-    if (mx < g.x0 || mx > g.x1 || my < g.y0 || my > g.y1) return; const f = (mx - g.x0) / (g.x1 - g.x0), zm = (g.y1 - my) / (g.y1 - g.y0) * v.h.ztop;
-    const px = a[0] + (b[0] - a[0]) * f, py = a[1] + (b[1] - a[1]) * f, c = section(v, [px, py], [px, py], 1)[Math.min(v.h.nz - 1, Math.floor(zm / v.h.ztop * v.h.nz))], fi = FIELD_INFO[v.h.field];
-    const t = `${c >= 2 ? `${codeValue(v.h, c).toFixed(fi.dec)} ${v.h.unit}` : c === 1 ? 'No echo' : 'Not sampled'}  ${fmtHt(zm, this.hunit, true)} MSL  ${fmtDist(len * f, this.dunit, true)} from A`;
+    if (mx < g.x0 || mx > g.x1 || my < g.y0 || my > g.y1) { if (this.xsMark) { this.xsMark = null; this.redraw(); } return; } const f = (mx - g.x0) / (g.x1 - g.x0), zm = (g.y1 - my) / (g.y1 - g.y0) * v.h.ztop;
+    const px = a[0] + (b[0] - a[0]) * f, py = a[1] + (b[1] - a[1]) * f; this.xsMark = [px, py, zm]; this.redraw(); const c = section(v, [px, py], [px, py], 1)[Math.min(v.h.nz - 1, Math.floor(zm / v.h.ztop * v.h.nz))], fi = FIELD_INFO[v.h.field];
+    const [lo, la] = gridProj(v.h).inv(px * 1000, py * 1000), wr = this.cfg.wind.xs || this.cfg.wind.vwp ? this.windRows(la, lo, zm).filter(r => r[1] !== null).map(r => r[0].replace(/ wind:|:/, '')) : [];
+    const t = `${c >= 2 ? `${codeValue(v.h, c).toFixed(fi.dec)} ${v.h.unit}` : c === 1 ? 'No echo' : 'Not sampled'}  ${fmtHt(zm, this.hunit, true)} MSL  ${fmtDist(len * f, this.dunit, true)} from A${wr.length ? '  ' + wr.join('  ') : ''}`;
     const x = this.xsCv.getContext('2d')!; x.font = '12px ' + getComputedStyle(document.body).getPropertyValue('--mono'); const tw = x.measureText(t).width + 10;
     x.strokeStyle = '#fff'; x.beginPath(); x.moveTo(mx, g.y0); x.lineTo(mx, g.y1); x.stroke(); x.fillStyle = 'rgba(0,0,0,.85)'; x.fillRect(Math.min(mx + 8, g.x1 - tw), my - 10, tw, 18); x.fillStyle = '#fff'; x.textAlign = 'left'; x.fillText(t, Math.min(mx + 8, g.x1 - tw) + 5, my);
   }
@@ -536,10 +689,24 @@ export class Radar3D {
       try { ov.setPointerCapture(e.pointerId); } catch { /* synthetic events */ }
       this.ptrs.set(e.pointerId, at(e));
       if (this.ptrs.size === 2) { const [p, q2] = [...this.ptrs.values()]; this.drag = { x: 0, y: 0, moved: true, pan: true, pinch: Math.hypot(p[0] - q2[0], p[1] - q2[1]), mid: [(p[0] + q2[0]) / 2, (p[1] + q2[1]) / 2] }; return; }
-      const [ex, ey] = at(e); this.drag = { x: ex, y: ey, moved: false, pan: e.button === 2 || e.shiftKey };
+      const [ex, ey] = at(e);
+      // Grab a section handle: an end, or the middle to move the line.
+      if (this.xsLine && !this.picking && e.button === 0) { const hd = this.xsHandles().find(q => Math.hypot(q.s[0] - ex, q.s[1] - ey) <= (e.pointerType === 'touch' ? 18 : 10)), gp = hd && this.groundAt(ex, ey); if (hd && gp) { this.xsDrag = { kind: hd.kind, from: gp, line: this.xsLine }; return; } }
+      this.drag = { x: ex, y: ey, moved: false, pan: e.button === 2 || e.shiftKey };
     });
     ov.addEventListener('pointermove', e => {
       const d = this.drag, [ex, ey] = at(e); if (this.ptrs.has(e.pointerId)) this.ptrs.set(e.pointerId, [ex, ey]);
+      if (this.xsDrag) {
+        const gp = this.groundAt(ex, ey), xd = this.xsDrag; if (!gp) return; const H = this.cfg.km / 2;
+        if (xd.kind === 'a') this.xsLine = [gp, xd.line[1]]; else if (xd.kind === 'b') this.xsLine = [xd.line[0], gp];
+        else {
+          // Move the whole line, stopping at the box edge without changing its length or direction.
+          const L = xd.line, xs = [L[0][0], L[1][0]], ys = [L[0][1], L[1][1]];
+          const dx = Math.max(-H - Math.min(...xs), Math.min(H - Math.max(...xs), gp[0] - xd.from[0])), dy = Math.max(-H - Math.min(...ys), Math.min(H - Math.max(...ys), gp[1] - xd.from[1]));
+          this.xsLine = [[L[0][0] + dx, L[0][1] + dy], [L[1][0] + dx, L[1][1] + dy]];
+        }
+        this.drawXs(); this.redraw(); return;
+      }
       if (!d) { if (this.sampling) { this.hover = [ex, ey]; this.redraw(); } return; }
       if (d.pinch && this.ptrs.size === 2) {
         const [p, q2] = [...this.ptrs.values()], dist = Math.hypot(p[0] - q2[0], p[1] - q2[1]), mid: [number, number] = [(p[0] + q2[0]) / 2, (p[1] + q2[1]) / 2];
@@ -550,6 +717,7 @@ export class Radar3D {
       this.redraw();
     });
     const up = (e: PointerEvent) => {
+      if (this.xsDrag) { this.xsDrag = null; this.ptrs.delete(e.pointerId); return; }
       const d = this.drag; this.ptrs.delete(e.pointerId); if (this.ptrs.size) return; this.drag = null; end();
       if (d && !d.moved) this.click(...at(e));
     };
@@ -579,6 +747,11 @@ export class Radar3D {
   }
   /** Keyboard while this perspective is showing; true when the key was used. */
   key(e: KeyboardEvent): boolean {
+    if (this.xsLine) {
+      const mv: Record<string, Parameters<Radar3D['nudgeXs']>[0]> = { ArrowLeft: { side: -1 }, ArrowRight: { side: 1 }, ArrowUp: { along: 1 }, ArrowDown: { along: -1 } };
+      if (e.shiftKey && mv[e.key]) { this.nudgeXs(mv[e.key]); return true; }
+      if (e.key === '[' || e.key === ']') { this.nudgeXs({ turn: e.key === '[' ? -5 : 5 }); return true; }
+    }
     const k = e.key, act: Record<string, () => void> = { ArrowLeft: () => this.go(this.idx - 1), ArrowRight: () => this.go(this.idx + 1), Home: () => this.go(0), End: () => this.go(this.frames.length - 1), ' ': () => this.setLoop(!this.looping), s: () => this.setSampling(!this.sampling), x: () => this.startXs(), r: () => this.resetView(), Escape: () => { if (this.picking) { this.picking = null; this.xsA = null; this.ui(); } } };
     const f = act[k] ?? act[k.toLowerCase()]; if (!f) return false; f(); return true;
   }

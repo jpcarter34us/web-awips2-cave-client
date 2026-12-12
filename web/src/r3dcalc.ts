@@ -397,3 +397,45 @@ export function stopColor(stops: [number, string][], x: number): [number, number
   if (!(x >= stops[0][0])) return null; let s = stops[0][1]; for (const [v, c] of stops) if (x >= v) s = c;
   return [parseInt(s.slice(1, 3), 16), parseInt(s.slice(3, 5), 16), parseInt(s.slice(5, 7), 16)];
 }
+
+// ------------------------------------------------------------ winds and the cross-section line
+/** Direction the wind blows from (deg) and speed from u, v (any unit, east and north). */
+export const windDirSpd = (u: number, v: number): [number, number] => [(Math.atan2(-u, -v) / D2R + 360) % 360, Math.hypot(u, v)];
+/** A model profile's wind (kt) at a height (m MSL), interpolated in u and v between levels; null outside it (below it by up to `below` m: the lowest level). */
+export function windAt(levels: { z: number; u: number | null; v: number | null }[], zm: number, below = 0): [number, number] | null {
+  const L = levels.filter(l => l.u !== null && l.v !== null && Number.isFinite(l.z)).sort((a, b) => a.z - b.z);
+  if (L.length && zm < L[0].z && zm >= L[0].z - below) return [L[0].u!, L[0].v!];
+  for (let i = 1; i < L.length; i++) if (L[i - 1].z <= zm && zm <= L[i].z) {
+    const f = (zm - L[i - 1].z) / Math.max(1e-6, L[i].z - L[i - 1].z);
+    return [L[i - 1].u! + (L[i].u! - L[i - 1].u!) * f, L[i - 1].v! + (L[i].v! - L[i - 1].v!) * f];
+  }
+  return null;
+}
+/**
+ * The radar's VAD wind (from deg, kt) at a height (m MSL): interpolated between the VWP levels around it when they are
+ * no more than 1 km apart, else the nearest level within 300 m; null when the VWP has nothing there.
+ */
+export function vwpAt(levels: { h: number; dir: number; spd: number }[], zm: number): [number, number] | null {
+  const L = levels.map(l => ({ z: l.h * .3048, u: -l.spd * Math.sin(l.dir * D2R), v: -l.spd * Math.cos(l.dir * D2R) })).sort((a, b) => a.z - b.z);
+  for (let i = 1; i < L.length; i++) if (L[i - 1].z <= zm && zm <= L[i].z && L[i].z - L[i - 1].z <= 1000) { const w = windAt(L.slice(i - 1, i + 1), zm)!; return windDirSpd(...w); }
+  const near = L.reduce<typeof L[0] | null>((b, l) => !b || Math.abs(l.z - zm) < Math.abs(b.z - zm) ? l : b, null);
+  return near && Math.abs(near.z - zm) <= 300 ? windDirSpd(near.u, near.v) : null;
+}
+export type XsLine = [[number, number], [number, number]];
+/**
+ * Move a cross-section line (grid km): shift it sideways (+ to the right of A→B), slide it along itself, or turn it
+ * about its middle (degrees clockwise). The result stays inside the box (|x|, |y| ≤ H) or the line is not moved.
+ */
+export function moveLine(l: XsLine, op: { side?: number; along?: number; turn?: number }, H: number): XsLine {
+  const [a, b] = l, dx = b[0] - a[0], dy = b[1] - a[1], len = Math.hypot(dx, dy) || 1, ux = dx / len, uy = dy / len;
+  let A: [number, number] = [...a], B: [number, number] = [...b];
+  if (op.side) { const sx = uy * op.side, sy = -ux * op.side; A = [A[0] + sx, A[1] + sy]; B = [B[0] + sx, B[1] + sy]; }
+  if (op.along) { A = [A[0] + ux * op.along, A[1] + uy * op.along]; B = [B[0] + ux * op.along, B[1] + uy * op.along]; }
+  if (op.turn) {
+    const mx = (A[0] + B[0]) / 2, my = (A[1] + B[1]) / 2, c = Math.cos(-op.turn * D2R), s = Math.sin(-op.turn * D2R);
+    const rot = (p: [number, number]): [number, number] => [mx + (p[0] - mx) * c - (p[1] - my) * s, my + (p[0] - mx) * s + (p[1] - my) * c];
+    A = rot(A); B = rot(B);
+  }
+  const inside = (p: [number, number]) => Math.abs(p[0]) <= H + 1e-9 && Math.abs(p[1]) <= H + 1e-9;
+  return inside(A) && inside(B) ? [A, B] : l;
+}

@@ -484,8 +484,10 @@ def r3d_terrain(lat: float = Query(..., ge=-90, le=90), lon: float = Query(..., 
 
 # ---------------------------------------------------------------- points
 @app.get("/api/radar/vwp")
-def radar_vwp(icao: str):
-    return edex.cache.get(("vwp", icao), 60, lambda: derive.vwp(icao))
+def radar_vwp(icao: str, t: int = 0):
+    """t (ms): the profiles of the hour before that time instead of the last two hours."""
+    t = t // 300000 * 300000 if t and t < time.time() * 1000 - 600e3 else 0
+    return edex.cache.get(("vwp", icao, t), 60 if not t else 600, lambda: derive.vwp(icao, 1.0 if t else 2.0, t))
 
 
 # SPC and WPC products EDEX lacks come from NOAA's public services (see noaa.py).
@@ -557,9 +559,11 @@ def cloud_tile(lat: float, lon: float, valid: int):
 
 
 @app.get("/api/modelsounding")
-def model_sounding(model: str, lat: float, lon: float, ref: int = 0, fcst: int = 0):
-    k = ("ms", model, round(lat, 2), round(lon, 2), ref, fcst)
-    return edex.cache.get(k, 1800, lambda: derive.model_sounding(model, lat, lon, ref, fcst))
+def model_sounding(model: str, lat: float, lon: float, ref: int = 0, fcst: int = 0, valid: int = 0):
+    """valid (ms): the run and forecast hour valid nearest that time, rather than ref and fcst."""
+    valid = round(valid / 1800e3) * 1800000 if valid else 0
+    k = ("ms", model, round(lat, 2), round(lon, 2), ref, fcst, valid)
+    return edex.cache.get(k, 1800, lambda: derive.model_sounding(model, lat, lon, ref, fcst, valid))
 
 
 @app.get("/api/xsect")
