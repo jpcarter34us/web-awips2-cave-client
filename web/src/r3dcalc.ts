@@ -21,7 +21,8 @@ export const isField = (v: unknown): v is Field => typeof v === 'string' && v in
 /** The field the gateway grids: storm-relative velocity is made here from velocity. */
 export const apiField = (f: Field): Exclude<Field, 'SRV'> => f === 'SRV' ? 'VEL' : f;
 
-export interface VolRadar { id: string; lat: number; lon: number; h: number; t: number; src: 'l2' | 'edex'; vcp: number; elevs: number[] }
+/** partial: a real-time volume whose scan is still going (elevs holds the tilts so far). */
+export interface VolRadar { id: string; lat: number; lon: number; h: number; t: number; src: 'l2' | 'edex'; vcp: number; elevs: number[]; partial?: boolean }
 export interface VolHeader { field: Field; name: string; unit: string; lo: number; step: number; lat: number; lon: number; km: number; n: number; nz: number; ztop: number; radars: VolRadar[] }
 /** Codes per cell, index (k * n + j) * n + i: k up from 0 m MSL, j north, i east. 0 no beam, 1 nothing there. */
 export interface Vol { h: VolHeader; q: Uint8Array }
@@ -113,8 +114,8 @@ export function viewProj(o: Orbit, aspect: number): { vp: M4; inv: M4; eye: V3 }
   const vp = mul(perspective(45 * D2R, aspect, Math.max(.05, o.dist / 500), o.dist * 20 + 2000), v);
   return { vp, inv: invert(vp), eye };
 }
-/** Default view of a box km wide: from the south-southwest, looking down 30 degrees. */
-export const homeOrbit = (km: number, topKm: number): Orbit => ({ tx: 0, ty: 0, tz: topKm * .15, dist: km * 1.25, yaw: 200, pitch: 32 });
+/** Default view of a box km wide: from the south-southwest, looking down 30 degrees. Narrow (portrait) views stand further back. */
+export const homeOrbit = (km: number, topKm: number, aspect = 1.5): Orbit => ({ tx: 0, ty: 0, tz: topKm * .15, dist: km * 1.25 * Math.max(1, 1.25 / Math.max(.2, aspect)), yaw: 200, pitch: aspect < 1 ? 40 : 32 });
 /** The ray through a screen point (normalised device coordinates -1..1). */
 export function rayAt(inv: M4, nx: number, ny: number): { o: V3; d: V3 } {
   const a = transform(inv, [nx, ny, -1]), b = transform(inv, [nx, ny, 1]);

@@ -18,7 +18,7 @@ Needs Python 3.11+ and Node 20+. Development: run `.venv/bin/python server/run.p
     docker compose logs -f
     docker compose down               # add -v to drop the frame cache too
 
-Settings go in `.env` (see `.env.example`): `EDEX_HOST`, `WEB_CAVE_BIND`, `WEB_CAVE_PORT`, `WORKERS`, `CACHE_MB`, `MEM_LIMIT`, `RADAR3D`. The
+Settings go in `.env` (see `.env.example`): `EDEX_HOST`, `WEB_CAVE_BIND`, `WEB_CAVE_PORT`, `WORKERS`, `CACHE_MB`, `MEM_LIMIT`, and `RADAR3D` with its `RADAR3D_*` options. The
 container runs as a non-root user with a read-only filesystem and is published on this machine only
 unless `WEB_CAVE_BIND=0.0.0.0` is set. It has no login or HTTPS, so open it only on a network you trust.
 
@@ -32,6 +32,7 @@ Ubuntu 18.04 (or any docker-compose v1 host): use `legacy/ubuntu-18.04`, see its
 | `CACHE_MB` | `1500` | Disk cache for decoded frames (`server/cache`) |
 | `RADAR3D` | `0` | `1` turns on the 3D Radar perspective, which downloads NEXRAD Level II from AWS (see below) |
 | `RADAR3D_CACHE_MB` | `800` | Disk cache for downloaded Level II volumes (`server/cache/l2`) |
+| `RADAR3D_REALTIME` | `1` | `0` waits for whole volumes in the archive instead of showing scans in progress |
 
 File > Cache can purge the gateway's cache. Anyone who can reach the gateway can do that, which only slows loading for a while.
 
@@ -171,8 +172,10 @@ radar extension and GR2Analyst. It is off unless the container sets `RADAR3D=1`.
 menu gains **View in 3D Radar**, which opens the nearest radar centred on the clicked point.
 
 - **Data**: full NEXRAD Level II volumes (every tilt, up to 19.5°) from NSF Unidata's public archive of NOAA data on
-  AWS (`unidata-nexrad-level2`). A volume appears there about 1-2 minutes after the scan ends. Where there is no Level
-  II, as for TDWRs, the lowest Level III tilts from EDEX stand in (about six for a NEXRAD, three for a TDWR), so storm
+  AWS (`unidata-nexrad-level2`). A volume appears there about 1-2 minutes after the scan ends. Live, the newest volume
+  comes sooner from the real-time chunks bucket (`unidata-nexrad-level2-chunks`) while it is still being scanned: the
+  legend says "scan in progress" with the tilts so far, and it fills in as tilts arrive (`RADAR3D_REALTIME=0` turns
+  this off). Where there is no Level II, as for TDWRs, the lowest Level III tilts from EDEX stand in (about six for a NEXRAD, three for a TDWR), so storm
   tops may be cut off. The legend says which source each frame used.
 - **Gridding**: the gateway decodes the volume, then fills a 3D grid (the box width by up to 20 km tall) by
   interpolating between the tilts above and below each point, using 4/3-earth beam paths. Cells above the top tilt or
@@ -214,18 +217,24 @@ menu gains **View in 3D Radar**, which opens the nearest radar centred on the cl
     The tracks are this view's own, not the RPG's STI.
   - **Storm motion** for storm-relative velocity: from the tracked cells (load reflectivity first; the last motion is
     remembered), the model's Bunkers right mover, or typed.
-- **Time**: the loop holds the last 1-12 volumes and refreshes every two minutes. When D2D is not on its latest frame,
+- **Time**: the loop holds the last 1-12 volumes and checks for new data every 30 seconds. When D2D is not on its latest frame,
   the loop ends at D2D's time. **Past case (UTC)** in the settings reviews any date in the Level II archive, which goes
   back to the 1990s.
-- **Cost**: the first view of a volume downloads 3-20 MB per radar and takes several seconds per radar to decode and
-  grid. Grids are cached on disk like D2D frames, and Level II files in their own cache.
+- **Cost**: the first view of a volume downloads 3-20 MB per radar. The radars of a merged grid load side by side, so a
+  three-radar grid takes about 2-7 seconds. Grids older than 30 minutes are cached on disk like D2D frames, and Level
+  II files in their own cache. In the browser, a web worker computes tops, VIL, MESH, cells and storm-relative
+  velocity, so the view stays smooth while frames arrive. Each gateway worker can briefly use about 400 MB more while
+  decoding three radars, so with `RADAR3D=1` raise `MEM_LIMIT` to 4g or run fewer `WORKERS`.
+- **Phones and tablets**: smaller grids (Low quality, 160 km box, 4 frames) and a lighter render by default, with the
+  settings panel closed. One finger orbits, two pinch and pan, and with Sample on a tap samples that point.
 
 ### Data sources
 
 Everything comes from EDEX except SPC outlooks and mesoscale discussions (spc.noaa.gov and
 mapservices.weather.noaa.gov) and WPC coded surface fronts (wpc.ncep.noaa.gov), which EDEX does not carry. The gateway
 fetches those and caches them for a few minutes, so it needs outbound HTTPS to those hosts as well as to EDEX. With
-`RADAR3D=1` it also downloads NEXRAD Level II from unidata-nexrad-level2.s3.amazonaws.com (public, no key).
+`RADAR3D=1` it also downloads NEXRAD Level II from unidata-nexrad-level2.s3.amazonaws.com and
+unidata-nexrad-level2-chunks.s3.amazonaws.com (public, no key).
 
 ## Layout
 
@@ -249,7 +258,7 @@ fetches those and caches them for a few minutes, so it needs outbound HTTPS to t
 | `web/src/sites.ts` | Clickable RAOB and WSR-88D site layers |
 | `web/src/warngen.ts` | Practice WarnGen. Text only; nothing can be transmitted |
 | `server/level2.py`, `server/test_level2.py` | 3D Radar: Level II archive, decoder, KDP, velocity dealiasing, 3D gridding, EDEX tilt fallback, terrain; tests |
-| `web/src/radar3d.ts`, `r3dgl.ts`, `r3dcalc.ts` | 3D Radar perspective: UI and loop, WebGL ray-marcher, camera and sampling maths, storm tools (tops, VIL, MESH, cell tracking, storm-relative velocity) |
+| `web/src/radar3d.ts`, `r3dgl.ts`, `r3dcalc.ts`, `r3dworker.ts` | 3D Radar perspective: UI and loop, WebGL ray-marcher, camera and sampling maths, storm tools (tops, VIL, MESH, cell tracking, storm-relative velocity) |
 
 ## EDEX behaviour worth knowing (checked 2026-11-25)
 

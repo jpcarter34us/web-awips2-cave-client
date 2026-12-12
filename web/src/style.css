@@ -76,3 +76,4 @@ button,select,input,textarea{font:inherit;color:inherit}:focus-visible{outline:2
 .r3dcells th:first-child, .r3dcells td:first-child { text-align: left; }
 .r3dcells tbody tr { cursor: pointer; }
 .r3dcells tbody tr:hover { background: rgba(255, 255, 255, .08); }
+@media(max-width:700px){.r3d .toolbar{flex-wrap:wrap;row-gap:4px}.r3d .toolbar .frame{min-width:0;flex-basis:100%;order:9}.r3d .toolbar select{max-width:42vw}.r3d .toolbar .sep{display:none}.r3dxs{height:42%}}

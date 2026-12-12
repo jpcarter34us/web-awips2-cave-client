@@ -13,6 +13,11 @@ services:
       # 3D Radar perspective: 1 turns it on. It downloads NEXRAD Level II volumes from NSF Unidata's
       # public AWS archive (not EDEX), so it is off unless set.
       RADAR3D: ${RADAR3D:-0}
+      # Disk for Level II files, and 0 to skip the real-time chunks (scans still in progress).
+      RADAR3D_CACHE_MB: ${RADAR3D_CACHE_MB:-800}
+      RADAR3D_REALTIME: ${RADAR3D_REALTIME:-1}
+      # Fewer glibc malloc arenas: the gateway's threads otherwise keep memory they no longer use.
+      MALLOC_ARENA_MAX: "2"
     volumes:
       - cache:/app/server/cache
     mem_limit: ${MEM_LIMIT:-3g}   # about 0.6 GB idle; 12 full MRMS grids at once peaked near 2.2 GB

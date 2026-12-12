@@ -153,5 +153,23 @@ class Dealias(unittest.TestCase):
         self.assertFalse(L.dealias([sw]))
 
 
+class Realtime(unittest.TestCase):
+    def test_newest_volume_numbers_wrap(self):
+        self.assertEqual(L.newest_numbers([5, 6, 7, 8]), [7, 8])
+        # 1-999 wraps: 998, 999, 1, 2 are the newest four and 500-600 is the oldest stretch.
+        self.assertEqual(L.newest_numbers(list(range(500, 1000)) + [1, 2]), [1, 2])
+        self.assertEqual(L.newest_numbers(list(range(600, 1000)), 3), [997, 998, 999])
+        self.assertEqual(L.newest_numbers([42]), [42])
+
+    def test_chunks_join_into_an_archive_file(self):
+        # The S chunk has the 24-byte header and first record; the rest are bare records.
+        whole = archive([(0.5, ref_codes(40)), (1.5, ref_codes(20))])
+        first_len = 24 + 4 + abs(struct.unpack(">i", whole[24:28])[0])
+        v = L.decode(whole[:first_len] + whole[first_len:], {"REF"})
+        self.assertEqual(len(v.sweeps), 2)
+        v1 = L.decode(whole[:first_len], {"REF"})
+        self.assertEqual(len(v1.sweeps), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

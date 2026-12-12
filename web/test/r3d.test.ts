@@ -129,3 +129,6 @@ test('storm-relative velocity removes the motion along each beam', () => {
 test('ground map colours step at their stops', () => {
   const st: [number, string][] = [[1, '#000010'], [5, '#ff0000']]; assert.equal(stopColor(st, .5), null); assert.deepEqual(stopColor(st, 3), [0, 0, 16]); assert.deepEqual(stopColor(st, 9), [255, 0, 0]);
 });
+test('the home view stands further back on narrow screens', () => {
+  const wide = homeOrbit(240, 16, 1.6), tall = homeOrbit(240, 16, .45); assert.ok(tall.dist > wide.dist * 2); assert.ok(tall.pitch > wide.pitch);
+});

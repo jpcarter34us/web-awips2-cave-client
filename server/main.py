@@ -16,6 +16,9 @@ import derive
 import xsect
 import noaa
 import level2
+from concurrent.futures import ThreadPoolExecutor
+from collections import OrderedDict
+import threading
 import rgb
 
 ROOT = Path(__file__).resolve().parent
@@ -351,37 +354,59 @@ def _l3_record(icao, code, tilt, ref):
 
 
 def _r3d_times(icao, end=None):
-    """Volume times for a site: Level II over the 4 hours before end (default now), else EDEX's."""
+    """Volume times for a site: Level II over the 4 hours before end (default now), else EDEX's.
+    Live, the newest volumes come from the real-time chunks before the archive has them."""
     if not level2.is_tdwr(icao):
         try:
-            l2 = level2.archive(icao, end_ms=end)
-            if l2:
-                return "l2", [t for t, _ in l2]
+            ts = [t for t, _ in level2.archive(icao, end_ms=end)]
+            if end is None and level2.REALTIME:
+                try:
+                    last = ts[-1] if ts else 0
+                    # A scan in progress shows once it has about a tilt (the first few chunks are metadata and part of one).
+                    ts += [t for t, k, done in level2.chunk_volumes(icao) if t > last + 60e3 and (done or len(k) >= 8)]
+                except Exception:
+                    pass
+            if ts:
+                return "l2", ts
         except Exception:
             pass
     return "edex", [t for t in level2.edex_times(icao) if not end or t <= end]
+
+
+def _live(icao):
+    """Real-time volumes still being scanned: {start ms: chunk count}."""
+    if not level2.REALTIME or level2.is_tdwr(icao):
+        return {}
+    try:
+        return {t: len(k) for t, k, done in level2.chunk_volumes(icao) if not done}
+    except Exception:
+        return {}
 
 
 @app.get("/api/r3d/times")
 def r3d_times(icao: str, end: int = 0):
     """Volume times; end (ms) lists the 4 hours before a past time (case review)."""
     _r3d()
-    src, ts = edex.cache.get(("r3dtimes", icao, end), 60, lambda: _r3d_times(icao, end or None))
+    src, ts = edex.cache.get(("r3dtimes", icao, end), 20 if not end else 60, lambda: _r3d_times(icao, end or None))
     if end:
         ts = [t for t in ts if t <= end + 60e3]
-    return {"src": src, "times": ts}
+    return {"src": src, "times": ts, "partial": [] if end else [t for t in _live(icao) if t in ts]}
 
 
 def _r3d_vol(icao, field, t):
     """The volume for one radar nearest before t (within 12 minutes): Level II, else EDEX tilts."""
     end = None if t > time.time() * 1000 - 3 * 3600e3 else t + 900e3
-    src, ts = edex.cache.get(("r3dtimes", icao, end), 60, lambda: _r3d_times(icao, end))
+    src, ts = edex.cache.get(("r3dtimes", icao, end), 20 if end is None else 60, lambda: _r3d_times(icao, end))
     near = [x for x in ts if t - 720e3 <= x <= t + 90e3]
     if not near:
         return None
     best = min(near, key=lambda x: abs(x - t))
     if src == "l2":
-        key = dict(level2.archive(icao, end_ms=end))[best]
+        key = dict(level2.archive(icao, end_ms=end)).get(best)
+        if key is None:   # only in the real-time chunks so far
+            want = {"PHI", "RHO", "KDP"} if field == "KDP" else {field}
+            r = level2.chunk_volume(icao, best, want)
+            return r[0] if r else None
         want = {"PHI", "RHO", "KDP"} if field == "KDP" else {field}
         return level2.l2_volume(key, want, CACHE)
     return level2.edex_volume(icao, field, best, _l3_record)
@@ -401,16 +426,22 @@ def r3d_volume(sites: str, t: int, field: str = "REF", lat: float = Query(..., g
 
     def go():
         vols, used, why = [], [], []
-        for i in ids:
+
+        def one(i):
             try:
-                v = _r3d_vol(i, field, t)
+                return _r3d_vol(i, field, t), None
             except KeyError as e:
-                v = None
-                why.append(str(e.args[0]) if e.args else str(e))
+                return None, str(e.args[0]) if e.args else str(e)
+        # Downloads and bzip2 run outside the GIL, so the radars load side by side.
+        with ThreadPoolExecutor(min(4, len(ids))) as ex:
+            got = list(ex.map(one, ids))
+        for i, (v, err) in zip(ids, got):
+            if err:
+                why.append(err)
             if v is not None:
                 vols.append(v)
                 used.append({"id": i, "lat": v.lat, "lon": v.lon, "h": v.height, "t": v.t, "src": v.src, "vcp": v.vcp,
-                             "elevs": [round(s.elev, 2) for s in v.for_field(field)]})
+                             "elevs": [round(s.elev, 2) for s in v.for_field(field)], **({"partial": True} if v.partial else {})})
         if not vols:
             raise KeyError(why[0] if why else "No radar volume near that time")
         q = level2.build(vols, field, lat, lon, km, n, nz, ztop)
@@ -420,8 +451,28 @@ def r3d_volume(sites: str, t: int, field: str = "REF", lat: float = Query(..., g
     key = ("r3d", 2, edex.HOST, tuple(ids), t, field, lat, lon, km, n, nz, ztop)   # 2: velocity dealiased
     if time.time() * 1000 - t > 30 * 60e3:
         return cached_bin(key, go)
-    # Neighbouring radars' volumes for a recent time may still be arriving.
-    return Response(edex.cache.get(key, 120, go), media_type="application/octet-stream", headers={"Cache-Control": "max-age=60"})
+    # Scans in progress: a new grid each time more chunks arrive.
+    live = tuple(sorted((i, *kv) for i in ids for kv in _live(i).items() if t - 720e3 <= kv[0] <= t + 90e3))   # the scans this frame uses
+    # Neighbouring radars' volumes for a recent time may still be arriving; scans in progress change every minute.
+    return Response(_recent_grid(key + live, go), media_type="application/octet-stream", headers={"Cache-Control": "no-cache" if live else "max-age=60"})
+
+
+_grids, _grid_lock = OrderedDict(), threading.Lock()
+
+
+def _recent_grid(key, go, ttl=120, keep=16):
+    """Recent 3D grids (3-9 MB each) in their own small cache, not the shared one that holds 1500 entries."""
+    with _grid_lock:
+        hit = _grids.get(key)
+        if hit and time.time() - hit[0] < ttl:
+            _grids.move_to_end(key)
+            return hit[1]
+    b = go()
+    with _grid_lock:
+        _grids[key] = (time.time(), b)
+        while len(_grids) > keep:
+            _grids.popitem(last=False)
+    return b
 
 
 @app.get("/api/r3d/terrain")

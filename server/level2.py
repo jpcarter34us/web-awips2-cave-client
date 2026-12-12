@@ -9,12 +9,16 @@ Read-only: files are downloaded, decoded and cached; nothing is ever written bac
 """
 import bz2, datetime as dt, math, os, re, struct, threading, time, urllib.parse, urllib.request
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import numpy as np
 import edex
 
 ENABLED = os.environ.get("RADAR3D", "").strip().lower() in ("1", "true", "yes", "on")
 BUCKET = "https://unidata-nexrad-level2.s3.amazonaws.com"
+# The same volumes as they are scanned, in chunks of a few radials to a tilt: KTLX/<1-999>/<start>-<n>-<S|I|E>.
+CHUNKS = "https://unidata-nexrad-level2-chunks.s3.amazonaws.com"
+REALTIME = os.environ.get("RADAR3D_REALTIME", "1").strip().lower() not in ("0", "false", "no", "off")
 UA = {"User-Agent": "web-cave-gateway"}
 L2_MB = int(os.environ.get("RADAR3D_CACHE_MB", "800"))
 RE = 6371000.0
@@ -51,21 +55,22 @@ def key_ms(key):
     return int(dt.datetime.strptime(m.group(2) + m.group(3), "%Y%m%d%H%M%S").replace(tzinfo=dt.timezone.utc).timestamp() * 1000)
 
 
-def _list(prefix):
+def _list(prefix, base=BUCKET, folders=False):
+    """Keys under a prefix, or with folders=True the next level of "folders" (common prefixes)."""
     keys, token = [], None
     while True:
-        q = {"list-type": "2", "prefix": prefix, "max-keys": "1000", **({"continuation-token": token} if token else {})}
-        with urllib.request.urlopen(urllib.request.Request(f"{BUCKET}/?{urllib.parse.urlencode(q)}", headers=UA), timeout=20) as r:
+        q = {"list-type": "2", "prefix": prefix, "max-keys": "1000", **({"delimiter": "/"} if folders else {}), **({"continuation-token": token} if token else {})}
+        with urllib.request.urlopen(urllib.request.Request(f"{base}/?{urllib.parse.urlencode(q)}", headers=UA), timeout=20) as r:
             root = ET.fromstring(r.read())
-        ns = {"s": root.tag.split("}")[0][1:]} if root.tag.startswith("{") else {"s": ""}
-        f = (lambda p: root.findall(f"s:{p}", ns)) if ns["s"] else root.findall
-        for c in f("Contents"):
-            k = c.find("s:Key", ns) if ns["s"] else c.find("Key")
-            keys.append(k.text)
-        t = root.find("s:NextContinuationToken", ns) if ns["s"] else root.find("NextContinuationToken")
-        if t is None or not t.text:
+        ns = root.tag.split("}")[0] + "}" if root.tag.startswith("{") else ""
+        if folders:
+            keys += [c.findtext(f"{ns}Prefix") for c in root.findall(f"{ns}CommonPrefixes")]
+        else:
+            keys += [c.findtext(f"{ns}Key") for c in root.findall(f"{ns}Contents")]
+        t = root.findtext(f"{ns}NextContinuationToken")
+        if not t:
             return keys
-        token = t.text
+        token = t
 
 
 def archive(icao, hours=4, end_ms=None):
@@ -89,6 +94,81 @@ def archive(icao, hours=4, end_ms=None):
         return sorted(set(out))
     old = end_ms and end_ms < time.time() * 1000 - 3 * 3600e3
     return edex.cache.get(("l2list", icao, hours, end_ms), 3600 if old else 60, go)
+
+
+_CHUNK = re.compile(r"/(\d+)/(\d{8})-(\d{6})-(\d{3})-([SIE])$")
+
+
+def newest_numbers(nums, count=2):
+    """The newest volume numbers: they run 1-999 and wrap, so the newest sits just before the widest gap."""
+    nums = sorted(set(nums))
+    if len(nums) <= count:
+        return nums
+    gaps = [((nums[(i + 1) % len(nums)] - x) % 999, i) for i, x in enumerate(nums)]
+    i = max(gaps)[1]
+    return [nums[(i - k) % len(nums)] for k in range(count - 1, -1, -1)]
+
+
+def chunk_volumes(icao):
+    """The newest volumes in the real-time chunks bucket: [(start ms, [chunk keys in order], complete)], oldest first."""
+    icao = icao.upper()
+
+    def go():
+        nums = [int(p.rstrip("/").rsplit("/", 1)[-1]) for p in _list(f"{icao}/", CHUNKS, folders=True) if p.rstrip("/").rsplit("/", 1)[-1].isdigit()]
+        out = []
+        for n in newest_numbers(nums):
+            ks = [(m, k) for k in _list(f"{icao}/{n}/", CHUNKS) if (m := _CHUNK.search(k))]
+            if not ks or not any(m.group(5) == "S" for m, _ in ks):
+                continue
+            # A volume number is reused every few days: keep the newest start time's chunks.
+            start = max(m.group(2) + m.group(3) for m, _ in ks)
+            ks = sorted((int(m.group(4)), k, m.group(5)) for m, k in ks if m.group(2) + m.group(3) == start)
+            t = int(dt.datetime.strptime(start, "%Y%m%d%H%M%S").replace(tzinfo=dt.timezone.utc).timestamp() * 1000)
+            out.append((t, [k for _, k, _ in ks], ks[-1][2] == "E"))
+        return sorted(out)
+    return edex.cache.get(("l2chunks", icao), 20, go)
+
+
+_chunk_bytes = {}
+_chunk_lock = threading.Lock()
+
+
+def chunk_volume(icao, t, want):
+    """A volume assembled from its chunks so far (the S chunk carries the Archive II header). Partial when the scan
+    is still going: its unfinished top tilt is dropped. Returns (Volume, chunk count, complete) or None."""
+    vol = next((v for v in chunk_volumes(icao) if v[0] == t), None)
+    if not vol:
+        return None
+    _, keys, done = vol
+    k = ("chunkvol", icao.upper(), t, len(keys), tuple(sorted(want)))
+    with _vlock:
+        if k in _vols:
+            return _vols[k][1], len(keys), done
+    def get(key):
+        with _chunk_lock:
+            b = _chunk_bytes.get(key)
+        if b is None:
+            with urllib.request.urlopen(urllib.request.Request(f"{CHUNKS}/{urllib.parse.quote(key)}", headers=UA), timeout=30) as r:
+                b = r.read()
+            with _chunk_lock:
+                _chunk_bytes[key] = b
+                # Keep a few volumes' worth (each 2-20 MB in 50-100 chunks).
+                while len(_chunk_bytes) > 400:
+                    _chunk_bytes.pop(next(iter(_chunk_bytes)))
+        return b
+    # Chunks are small, so fetch them side by side.
+    with ThreadPoolExecutor(8) as ex:
+        parts = list(ex.map(get, keys))
+    v = decode(b"".join(parts), want, icao.upper())
+    if not done:
+        full = lambda s: len(s.az) * s.az_res >= 340
+        v.sweeps = [s for s in v.sweeps if full(s)]
+    v.src, v.partial = "l2", not done
+    with _vlock:
+        _vols[k] = (time.time(), v)
+        for old in sorted(_vols, key=lambda x: _vols[x][0])[:-3]:
+            _vols.pop(old, None)
+    return v, len(keys), done
 
 
 _dl_lock = threading.Lock()
@@ -162,6 +242,7 @@ class Sweep:
 class Volume:
     def __init__(self, icao, lat, lon, height, vcp, t, sweeps, src):
         self.icao, self.lat, self.lon, self.height, self.vcp, self.t, self.sweeps, self.src = icao, lat, lon, height, vcp, t, sweeps, src
+        self.partial = False   # a real-time volume whose scan is still going
 
     def for_field(self, f):
         """One sweep per elevation angle that has the field, lowest first. Where an angle repeats
@@ -258,7 +339,7 @@ def decode(raw, want, icao=""):
 # ---------------------------------------------------------------- velocity dealiasing
 def _vel(sw):
     m = sw.m["VEL"]
-    return m.values(*np.indices(m.data.shape)).astype("f8")
+    return m.values(*np.indices(m.data.shape))   # float32
 
 
 def wind_profile(sweeps, dz=500.0, top=20000.0, rng=None, vels=None):
@@ -569,13 +650,18 @@ def build(vols, field, lat0, lon0, km, n, nz, ztop):
     xx, yy = np.meshgrid(c, c)
     lon, lat = ae_inverse(xx, yy, lat0, lon0)
     zs = (np.arange(nz) + 0.5) * ztop / nz
-    best_v = np.full((nz, n, n), np.nan, "f4")
-    best_r = np.full((nz, n, n), np.inf, "f4")
-    for v in vols:
-        val, rng = grid_one(v, field, lon, lat, zs)
-        take = rng < best_r
-        best_v[take], best_r[take] = val[take], rng[take]
-    return quantize(best_v, field)
+    out = np.empty((nz, n, n), np.uint8)
+    # A slab of levels at a time keeps the working arrays (several per radar) to a quarter or less.
+    for z0 in range(0, nz, 16):
+        zz = zs[z0:z0 + 16]
+        best_v = np.full((len(zz), n, n), np.nan, "f4")
+        best_r = np.full((len(zz), n, n), np.inf, "f4")
+        for v in vols:
+            val, rng = grid_one(v, field, lon, lat, zz)
+            take = rng < best_r
+            best_v[take], best_r[take] = val[take], rng[take]
+        out[z0:z0 + 16] = quantize(best_v, field)
+    return out
 
 
 def terrain(lat0, lon0, km, n):

@@ -3,12 +3,29 @@
 import { bin, cachedJson, json, q, type Feature } from './api.ts';
 import { cm, cmapBytes, cmapRGBA } from './style.ts';
 import { MAP_STYLES, zlabel } from './resources.ts';
-import { field, h, range, select, type Item } from './ui.ts';
+import { device, field, h, range, select, type Item } from './ui.ts';
 import { DIST_UNITS, HT_UNITS, distUnit, fmtDist, fmtHt, htUnit, type DistUnit, type HtUnit } from './xscalc.ts';
 import { distAz } from './proj.ts';
 import { FIELD_INFO, GROUND, alphaOf, apiField, invert, beamInfo, clipLines, codeValue, columns, dirSpd, envFrom, findCells, groundAt, groundValue, gridProj, homeOrbit, isField, meanMotion, neighbours, pick, rayAt, rayZ, section, stopColor, stormRelative, toScreen, trackCells, uvKt, type Cell, type Columns, type Env, type Field, type GroundKind, type Orbit, type Track, type Transfer, type Vol, type VolHeader } from './r3dcalc.ts';
 import { analyze, type Lev } from './thermo.ts';
 import { Renderer3D, type Slice } from './r3dgl.ts';
+import type { WorkReq } from './r3dworker.ts';
+
+/** One shared worker for the storm maths; the same work runs here if workers are unavailable. */
+let worker: Worker | null | undefined, seq = 0; const waits = new Map<number, (d: any) => void>();
+type Dist<T> = T extends unknown ? Omit<T, 'id'> : never;
+async function offload<T>(req: Dist<WorkReq>): Promise<T> {
+  if (worker === undefined) {
+    try { worker = new Worker(new URL('./r3dworker.ts', import.meta.url), { type: 'module' }); worker.onmessage = e => { const w = waits.get(e.data.id); waits.delete(e.data.id); w?.(e.data); }; }
+    catch { worker = null; }
+  }
+  if (worker) {
+    const id = ++seq, r = await new Promise<any>(res => { waits.set(id, res); worker!.postMessage({ ...req, id }, [req.q.buffer]); });
+    if (r.err) throw new Error(r.err); return r as T;
+  }
+  if (req.op === 'cols') { const cols = columns({ h: req.h, q: req.q }, req.env); return { cols, cells: findCells(cols) } as T; }
+  return { q: stormRelative({ h: req.h, q: req.q }, req.mo) } as T;
+}
 
 export interface Site3 { id: string; name: string; lat: number; lon: number; tdwr?: boolean }
 export interface Deps { sites: () => Site3[]; toast: (t: string) => void; homeRadar: () => string; onHover?: (ll: [number, number] | null) => void }
@@ -29,10 +46,14 @@ interface Cfg {
 }
 const DEF: Cfg = { site: '', field: 'REF', km: 240, ztop: 16000, quality: 'normal', stitch: 2, frames: 6, render: 'both', light: true, exag: 3, tf: {}, iso: {}, cappi: { on: false, km: 3 }, ew: { on: false, km: 0 }, ns: { on: false, km: 0 }, maps: ['states', 'county', 'interstate'], side: true, centre: null, caseTime: null,
   env: { src: 'model', z0: 4000, z20: 7000 }, levels: true, motion: { src: 'track', dir: 240, spd: 30 }, ground: 'none', tracks: true };
-function loadCfg(): Cfg { try { const c = { ...DEF, ...JSON.parse(localStorage.getItem('r3d') ?? '{}') } as Cfg; if (!isField(c.field)) c.field = 'REF'; if (!(c.quality in QUAL)) c.quality = 'normal'; if (!(c.ground in GROUND)) c.ground = 'none'; c.env = { ...DEF.env, ...c.env }; c.motion = { ...DEF.motion, ...c.motion }; return c; } catch { return { ...DEF }; } }
+/** Phones and small tablets: lighter grids, fewer frames, the panel closed until asked for. */
+const small = () => device.kind === 'phone' || (device.touch && Math.min(innerWidth, innerHeight) < 820);
+function loadCfg(): Cfg { try { const saved = localStorage.getItem('r3d'), c = { ...DEF, ...(saved ? {} : small() ? { quality: 'low', frames: 4, side: false, km: 160 } : {}), ...JSON.parse(saved ?? '{}') } as Cfg; if (!isField(c.field)) c.field = 'REF'; if (!(c.quality in QUAL)) c.quality = 'normal'; if (!(c.ground in GROUND)) c.ground = 'none'; c.env = { ...DEF.env, ...c.env }; c.motion = { ...DEF.motion, ...c.motion }; return c; } catch { return { ...DEF }; } }
 interface Frame { t: number; vol: Vol | null; err: string | null; busy: boolean;
   /** Reflectivity: column products (and the levels they used) and cells. Storm-relative velocity: the plain velocity codes. */
-  cols?: Columns; colsKey?: string; cells?: Cell[]; raw?: Uint8Array }
+  cols?: Columns; colsKey?: string; cells?: Cell[]; raw?: Uint8Array;
+  /** Fetch again (a real-time scan has grown), keeping the old volume shown meanwhile. */
+  stale?: boolean }
 const LEVEL_RGB: [number, number, number][] = [[.31, .82, 1], [1, .42, .84]], LEVEL_CSS = ['#4fd1ff', '#ff6bd6'];
 /** Model soundings EDEX keeps a day or two of: past cases need typed levels. */
 const MODEL_DAYS = 1.5;
@@ -44,7 +65,7 @@ export class Radar3D {
   private terr: Int16Array | null = null; private terrN = 0; private terrKey = ''; private mapKey = ''; private vp: Float32Array | null = null; private src = ''; private msg = '';
   sampling = false; private hover: [number, number] | null = null; private picking: 'xs' | 'centre' | null = null; private xsA: [number, number] | null = null; private xsLine: [[number, number], [number, number]] | null = null;
   private xsEl: HTMLElement; private xsCv: HTMLCanvasElement; private dunit: DistUnit = distUnit(localStorage.getItem('xsDist')); private hunit: HtUnit = htUnit(localStorage.getItem('xsHt'));
-  private active = false; private waiting = false; private refreshT = 0; private anchor: number | null = null; private frameLbl = h('span', { class: 'frame' }); private playBtn: HTMLButtonElement; private sampBtn: HTMLButtonElement; private xsBtn: HTMLButtonElement;
+  private active = false; private viewed = false; private waiting = false; private refreshT = 0; private anchor: number | null = null; private frameLbl = h('span', { class: 'frame' }); private playBtn: HTMLButtonElement; private sampBtn: HTMLButtonElement; private xsBtn: HTMLButtonElement;
   private model: { env: Env | null; rm: [number, number] | null; label: string } | null = null; private modelKey = ''; private modelErr = '';
   private tracks: Track[] = []; private seen: { site: string; t: number; uv: [number, number] } | null = (() => { try { return JSON.parse(localStorage.getItem('r3dMotion') ?? 'null'); } catch { return null; } })(); private groundKey = ''; private cellsEl = h('div', { class: 'r3dcells' }); private motionHint = h('span', { class: 'hint' });
   private siteSel: HTMLSelectElement; private fieldSel: HTMLSelectElement; private ptrs = new Map<number, [number, number]>(); private drag: { x: number; y: number; moved: boolean; pan: boolean; pinch?: number; mid?: [number, number] } | null = null;
@@ -77,9 +98,9 @@ export class Radar3D {
     this.active = true; this.anchor = o.anchor ?? null;
     if (o.site) { this.cfg.site = o.site; this.cfg.centre = o.lon != null && o.lat != null ? { lon: o.lon, lat: o.lat } : null; this.save(); }
     if (!this.cfg.site) this.cfg.site = this.deps.homeRadar();
-    this.fillSites(); this.layout();
+    this.fillSites(); this.layout(); if (!this.viewed) { this.viewed = true; requestAnimationFrame(() => this.resetView()); }
     if (o.site || !this.frames.length || this.anchor !== null) this.reload(); else this.redraw();
-    clearInterval(this.refreshT); this.refreshT = window.setInterval(() => void this.refresh(), 120000);
+    clearInterval(this.refreshT); this.refreshT = window.setInterval(() => void this.refresh(), 30000);
   }
   hide() { this.active = false; this.setLoop(false); clearInterval(this.refreshT); }
   /** Sites arrived or changed: refill the radar list. */
@@ -123,22 +144,25 @@ export class Radar3D {
     await Promise.all([work(), work()]);
   }
   private async fetchFrame(f: Frame, g: number) {
-    if (f.vol || f.busy) return; f.busy = true; this.ui();
+    if ((f.vol && !f.stale) || f.busy) return; f.busy = true; this.ui();
     const c = this.centre(), [n, nz] = QUAL[this.cfg.quality];
     try {
       const { h: hd, buf, off } = await bin('r3d/volume' + q({ sites: this.ids().join(','), t: f.t, field: apiField(this.cfg.field), lat: c.lat.toFixed(3), lon: c.lon.toFixed(3), km: this.cfg.km, n, nz, ztop: this.cfg.ztop }));
-      if (g !== this.gen) return; const vh = hd as VolHeader; f.vol = { h: vh, q: new Uint8Array(buf, off, vh.n * vh.n * vh.nz) }; f.err = null; this.derive(f);
+      if (g !== this.gen) return; const vh = hd as VolHeader, v: Vol = { h: vh, q: new Uint8Array(buf, off, vh.n * vh.n * vh.nz) };
+      await this.derive(f, v, true); if (g !== this.gen) return; f.vol = v; f.err = null; f.stale = false; if (v.h.field === 'REF') this.retrack(); if (this.frames[this.idx] === f) this.shown = null;
       if (this.frames[this.idx] === f) this.redraw();
     } catch (e) { f.err = (e as Error).message; } finally { f.busy = false; this.ui(); }
   }
   /** Column products and cells for reflectivity; storm-relative velocity from velocity. */
-  private derive(f: Frame) {
-    const v = f.vol; if (!v) return;
-    if (this.cfg.field === 'SRV') { f.raw ??= v.q; v.h.field = 'SRV'; v.h.name = FIELD_INFO.SRV.name; v.q = stormRelative({ h: v.h, q: f.raw }, this.motion().uv); return; }
+  private async derive(f: Frame, v: Vol, fresh: boolean) {
+    if (this.cfg.field === 'SRV') {
+      if (fresh) f.raw = v.q; if (!f.raw) return;
+      const r = await offload<{ q: Uint8Array }>({ op: 'srv', h: v.h, q: f.raw.slice(), mo: this.motion().uv }); v.h.field = 'SRV'; v.h.name = FIELD_INFO.SRV.name; v.q = r.q; return;
+    }
     if (v.h.field !== 'REF') return;
     const env = this.env(), key = env ? `${env.z0},${env.z20}` : '';
-    if (f.colsKey !== key || !f.cols) { f.cols = columns(v, env); f.colsKey = key; f.cells = findCells(f.cols); }
-    this.retrack();
+    if (fresh || f.colsKey !== key || !f.cols) { const r = await offload<{ cols: Columns; cells: Cell[] }>({ op: 'cols', h: v.h, q: v.q.slice(), env }); f.cols = r.cols; f.colsKey = key; f.cells = r.cells; }
+    if (!fresh) this.retrack();
   }
   private retrack() {
     const fs = this.frames.filter(f => f.cells).sort((a, b) => a.t - b.t); this.tracks = trackCells(fs.map(f => ({ t: f.t, cells: f.cells! })));
@@ -169,14 +193,17 @@ export class Radar3D {
   }
   /** Levels or motion changed: redo what depends on them. */
   private envChanged() {
-    for (const f of this.frames) if (f.vol) this.derive(f);
-    this.shown = null; this.groundKey = ''; this.panel(); this.redraw(); if (this.xsLine) this.drawXs();
+    const g = this.gen;
+    void Promise.all(this.frames.filter(f => f.vol).map(f => this.derive(f, f.vol!, false))).then(() => { if (g !== this.gen) return; this.shown = null; this.groundKey = ''; this.redraw(); if (this.xsLine) this.drawXs(); });
+    this.groundKey = ''; this.panel(); this.redraw();
   }
   private async refresh() {
     if (!this.active || this.endTime() !== null || !this.frames.length) return; const g = this.gen;
     try {
       const r = await json<{ src: string; times: number[] }>('r3d/times' + q({ icao: this.cfg.site })); if (g !== this.gen) return; const last = this.frames[this.frames.length - 1].t;
-      const fresh = r.times.filter(t => t > last); if (!fresh.length) return; const atEnd = this.idx === this.frames.length - 1;
+      // Scans still in progress: fetch again for the tilts added since.
+      for (const f of this.frames) if (f.vol?.h.radars.some(x => x.partial) && !f.busy) f.stale = true;
+      const fresh = r.times.filter(t => t > last); if (!fresh.length) { if (this.frames.some(f => f.stale)) await this.fill(g); return; } const atEnd = this.idx === this.frames.length - 1;
       for (const t of fresh) this.frames.push({ t, vol: null, err: null, busy: false }); while (this.frames.length > this.cfg.frames) { this.frames.shift(); this.idx--; }
       if (atEnd) this.idx = this.frames.length - 1; this.idx = Math.max(0, this.idx); this.ui(); await this.fill(g);
     } catch { /* try again next time */ }
@@ -221,7 +248,7 @@ export class Radar3D {
     if (this.picking === 'xs' || this.xsLine) { this.picking = null; this.xsA = null; this.xsLine = null; this.xsEl.hidden = true; this.ui(); this.redraw(); return; }
     this.picking = 'xs'; this.xsA = null; this.deps.toast('Cross section: click the start point on the ground, then the end point'); this.ui();
   }
-  resetView(draw = true) { const t = this.cfg.ztop / 1000 * this.cfg.exag; this.orbit = homeOrbit(this.cfg.km, t); if (draw) this.redraw(); }
+  resetView(draw = true) { const t = this.cfg.ztop / 1000 * this.cfg.exag, w = this.view.clientWidth, ht = this.view.clientHeight; this.orbit = homeOrbit(this.cfg.km, t, w && ht ? w / ht : 1.5); if (draw) this.redraw(); }
   private redraw() { this.dirty = true; }
   private ui() {
     this.playBtn.textContent = this.looping ? '⏸ Stop' : '⟳ Loop'; this.playBtn.classList.toggle('on', this.looping); this.sampBtn.classList.toggle('on', this.sampling); this.xsBtn.classList.toggle('on', this.picking === 'xs' || !!this.xsLine);
@@ -332,7 +359,7 @@ export class Radar3D {
   }
   private paint() {
     const w = this.view.clientWidth, ht = this.view.clientHeight; if (!w || !ht) return;
-    const dpr = Math.min(devicePixelRatio || 1, 1.5) * (this.fast ? .6 : 1), W = Math.round(w * dpr), H = Math.round(ht * dpr);
+    const dpr = Math.min(devicePixelRatio || 1, small() ? 1 : 1.5) * (this.fast ? (small() ? .5 : .6) : 1), W = Math.round(w * dpr), H = Math.round(ht * dpr);
     if (this.gl.width !== W || this.gl.height !== H) { this.gl.width = W; this.gl.height = H; }
     const odpr = devicePixelRatio || 1, OW = Math.round(w * odpr), OH = Math.round(ht * odpr); if (this.ov.width !== OW || this.ov.height !== OH) { this.ov.width = OW; this.ov.height = OH; }
     const f = this.frames[this.idx], v = f?.vol ?? this.shown;
@@ -359,7 +386,7 @@ export class Radar3D {
   }
   private overlay(v: Vol | null, w: number, ht: number, p: ReturnType<typeof gridProj>) {
     const x = this.ov.getContext('2d')!, k = devicePixelRatio || 1, c = this.cfg, vp = this.vp!; x.setTransform(k, 0, 0, k, 0, 0); x.clearRect(0, 0, w, ht);
-    x.font = '12px ' + getComputedStyle(document.body).getPropertyValue('--mono'); x.textBaseline = 'middle'; x.shadowColor = '#000'; x.shadowBlur = 3;
+    x.font = `${w < 520 ? 10 : 12}px ` + getComputedStyle(document.body).getPropertyValue('--mono'); x.textBaseline = 'middle'; x.shadowColor = '#000'; x.shadowBlur = 3;
     const S = (q: [number, number, number]) => toScreen(vp, q, w, ht), H = c.km / 2, top = c.ztop / 1000 * c.exag;
     // Height labels on the near-left corner, north marker, radar names
     x.fillStyle = '#9aa3ad'; x.textAlign = 'right';
@@ -379,14 +406,16 @@ export class Radar3D {
     if (v) {
       const fi = FIELD_INFO[v.h.field], main = v.h.radars[0], src = (r: { src: string }) => r.src === 'l2' ? 'Level II' : 'EDEX tilts';
       lines.push([`${c.site.toUpperCase()} 3D ${fi.name} (${v.h.unit || '—'})  ${zlabel(f?.t ?? main?.t ?? 0)}${f && !f.vol ? '  (loading)' : ''}`, '#fff']);
-      if (main) lines.push([`${src(main)}${main.vcp ? `, VCP ${main.vcp}` : ''}, tilts ${main.elevs[0]?.toFixed(1)}–${main.elevs[main.elevs.length - 1]?.toFixed(1)}°`, '#c8d0da']);
-      if (v.h.radars.length > 1) lines.push([`Merged with ${v.h.radars.slice(1).map(r => `${r.id.toUpperCase()} ${hhmm(r.t)}${r.src === 'edex' ? ' (EDEX)' : ''}`).join(', ')}`, '#c8d0da']);
+      if (main) lines.push([`${src(main)}${main.vcp ? `, VCP ${main.vcp}` : ''}, ${main.elevs.length > 1 ? `tilts ${main.elevs[0].toFixed(1)}–${main.elevs[main.elevs.length - 1].toFixed(1)}°` : main.elevs.length ? `tilt ${main.elevs[0].toFixed(1)}°` : 'no complete tilt yet'}${main.partial ? ' so far (scan in progress)' : ''}`, main.partial ? '#ffd24a' : '#c8d0da']);
+      if (v.h.radars.length > 1) lines.push([`Merged with ${v.h.radars.slice(1).map(r => `${r.id.toUpperCase()} ${hhmm(r.t)}${r.src === 'edex' ? ' (EDEX)' : r.partial ? ' (in progress)' : ''}`).join(', ')}`, '#c8d0da']);
       if (v.h.field === 'SRV') { const mo = this.motion(), [d, sp] = dirSpd(mo.uv[0] * 1852 / 60000, mo.uv[1] * 1852 / 60000); lines.push([`Storm motion from ${Math.round(d)}° at ${Math.round(sp)} kt (${mo.label})`, '#c8d0da']); }
       const env = this.env(); if (env && (c.levels || c.ground === 'mesh')) lines.push([`0 °C ${fmtHt(env.z0, this.hunit, true)}, −20 °C ${fmtHt(env.z20, this.hunit, true)} (${this.envLabel()})`, '#c8d0da']);
       const want = this.ids().length; if (v.h.radars.length < want) lines.push([`${want - v.h.radars.length} neighbouring radar${want - v.h.radars.length > 1 ? 's' : ''} had no volume near this time`, '#ffb066']);
     } else lines.push([this.msg || (f?.err ? `No volume: ${f.err}` : f ? 'Loading volume...' : 'No volumes'), this.msg.startsWith('3D Radar:') || f?.err ? '#ffb066' : '#fff']);
     if (f?.err && v) lines.push([`This frame: ${f.err}`, '#ffb066']);
-    lines.forEach(([t, col], i) => { x.fillStyle = col; x.fillText(t, w - 8, 14 + i * 16); });
+    // Wrap long lines on narrow screens.
+    const out: [string, string][] = []; for (const [t, col] of lines) { let cur = ''; for (const wd of t.split(' ')) { const nx = cur ? cur + ' ' + wd : wd; if (cur && x.measureText(nx).width > w - 16) { out.push([cur, col]); cur = wd; } else cur = nx; } out.push([cur, col]); }
+    const lh = w < 520 ? 13 : 16; out.forEach(([t, col], i) => { x.fillStyle = col; x.fillText(t, w - 8, 14 + i * lh); });
     if (v) this.colorBar(x, v.h, w, ht); if (v && this.groundKey !== 'none' && c.ground !== 'none') this.groundBar(x, ht);
     if (this.sampling && this.hover && v) this.readout(x, v, w, ht, p);
     x.shadowBlur = 0;
@@ -536,6 +565,8 @@ export class Radar3D {
     this.orbit.tx = Math.max(-H, Math.min(H, this.orbit.tx - (dx * rx - dy * fx) * s)); this.orbit.ty = Math.max(-H, Math.min(H, this.orbit.ty - (dx * ry - dy * fy) * s));
   }
   private click(px: number, py: number) {
+    // Touch has no hover: a tap samples there.
+    if (this.sampling && !this.picking) { this.hover = [px, py]; this.redraw(); return; }
     if (this.picking === 'centre') {
       const gp = this.groundAt(px, py); if (!gp) return; const [lon, lat] = gridProj(this.centre()).inv(gp[0] * 1000, gp[1] * 1000);
       this.picking = null; this.cfg.centre = { lon, lat }; this.save(); this.resetView(false); this.reload(); this.panel(); return;
