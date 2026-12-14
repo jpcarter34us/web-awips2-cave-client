@@ -135,3 +135,87 @@ def build(model, lat1, lon1, lat2, lon2, ref, fcst, pack):
     h = {"model": model, "ref": ref, "fcst": fcst, "n": n, "levels": [mb(l) for l in lv], "fields": params, "length": length, "dx": dx}
     f4 = lambda a: np.asarray(a, dtype="<f4")
     return pack(h, f4(lon), f4(lat), f4(ps), *[f4(out[p]) for p in params])
+
+
+# ---------------------------------------------------------------- surface traces
+# A surface analysis (RTMA) has no levels to section, so its "section" is each field sampled along the line.
+# key: (param, levels to try in order). Converted to the units the browser expects below.
+SFC = (("T", "T", ("2.0FHAG", "0.0SFC")), ("Td", "DpT", ("2.0FHAG", "0.0SFC")), ("u", "uW", ("10.0FHAG", "0.0SFC")),
+       ("v", "vW", ("10.0FHAG", "0.0SFC")), ("gust", "WGS", ("10.0FHAG", "0.0SFC")), ("rh", "RH", ("2.0FHAG", "0.0SFC")),
+       ("vis", "Vis", ("0.0SFC",)), ("sky", "TCC", ("0.0EA",)), ("p", "P", ("0.0SFC",)), ("z", "GH", ("0.0SFC",)))
+SFC_UNITS = {"T": "C", "Td": "C", "u": "kt", "v": "kt", "gust": "kt", "rh": "%", "vis": "m", "sky": "%", "p": "mb", "z": "m"}
+
+
+def build_sfc(model, lat1, lon1, lat2, lon2, ref, fcst, pack):
+    az, _, length = GEOD.inv(lon1, lat1, lon2, lat2)
+    if not 20e3 <= length <= 9000e3:
+        raise KeyError("draw a line between 20 and 9000 km long")
+    n = int(min(400, max(100, length / 2500)))
+    d = np.linspace(0, length, n)
+    lon, lat, _ = GEOD.fwd(np.full(n, lon1), np.full(n, lat1), np.full(n, az), d)
+    avail = set(edex.params("grid", model))
+    # Group the fields by level so each segment needs one request per level.
+    groups = {}
+    for key, param, lvs in SFC:
+        if param not in avail:
+            continue
+        have = [str(x) for x in edex.levels("grid", model, param)]
+        lv = next((l for l in lvs if l in have), None)
+        if lv:
+            groups.setdefault(lv, []).append((key, param))
+    if not groups:
+        raise KeyError(f"{model} has no surface fields")
+    # Times from the temperature field (or the first field there is).
+    lv0, items0 = next(((l, it) for l, it in groups.items() if any(p == "T" for _, p in it)), next(iter(groups.items())))
+    p0 = "T" if any(p == "T" for _, p in items0) else items0[0][1]
+    t = edex.find_time(edex.times("grid", model, p0, lv0), ref, fcst)
+    out = {k: np.full(n, np.nan) for g in groups.values() for k, _ in g}
+    rot = np.zeros(n)
+    k = int(min(12, max(1, math.ceil(length / 300e3))))
+    pad = 0.1
+
+    def part(idx, lv, items):
+        la, lo = lat[idx], lon[idx]
+        c = max(0.2, math.cos(math.radians(float(np.abs(la).max()))))
+        env = box(lo.min() - pad / c, la.min() - pad, lo.max() + pad / c, la.max() + pad)
+        try:
+            return idx, edex.dal().getGridData(edex.request("grid", model, tuple(p for _, p in items), (edex.level("grid", model, items[0][1], lv),), env), [t])
+        except Exception:
+            edex.reset()
+            return idx, []
+    jobs = [(idx, lv, items) for lv, items in groups.items() for idx in np.array_split(np.arange(n), k)]
+    by_param = {p: key for items in groups.values() for key, p in items}
+    with ThreadPoolExecutor(4) as ex:
+        for idx, got in ex.map(lambda j: part(*j), jobs):
+            for g in got:
+                name = str(g.getParameter())
+                if name not in by_param:
+                    continue
+                geo = edex.grid_geometry(g)
+                pr = proj_for(geo["crs"])
+                x, y = pr(lon[idx], lat[idx])
+                x0, y0, x1, y1 = geo["extent"]
+                i = (np.asarray(x) - x0) / (x1 - x0) * geo["nx"] - .5
+                j = (y1 - np.asarray(y)) / (y1 - y0) * geo["ny"] - .5
+                a = np.asarray(g.getRawData(), dtype=float)
+                a = np.where(np.isfinite(a) & (np.abs(a) < 9e5), a, np.nan)
+                out[by_param[name]][idx] = bilinear(a, i, j)
+                if name == "uW":
+                    xn, yn = pr(lon[idx], lat[idx] + .02)
+                    rot[idx] = np.arctan2(np.asarray(xn) - x, np.asarray(yn) - y)
+    if not any(np.isfinite(a).any() for a in out.values()):
+        raise KeyError(f"no {model} data along this line (outside its domain, or not in yet)")
+    if "u" in out and "v" in out:   # grid-relative to true, then knots
+        u, v = out["u"].copy(), out["v"].copy()
+        out["u"], out["v"] = (u * np.cos(rot) - v * np.sin(rot)) * 1.94384, (u * np.sin(rot) + v * np.cos(rot)) * 1.94384
+    for key in ("T", "Td"):
+        if key in out:
+            out[key] = np.where(out[key] > 150, out[key] - 273.15, out[key])
+    if "gust" in out:
+        out["gust"] = out["gust"] * 1.94384
+    if "p" in out:
+        out["p"] = np.where(out["p"] > 2000, out["p"] / 100, out["p"])
+    keys = list(out)
+    h = {"model": model, "ref": ref, "fcst": fcst, "n": n, "length": length, "sfc": True, "fields": keys, "units": {k: SFC_UNITS[k] for k in keys}}
+    f4 = lambda a: np.asarray(a, dtype="<f4")
+    return pack(h, f4(lon), f4(lat), *[f4(out[k]) for k in keys])

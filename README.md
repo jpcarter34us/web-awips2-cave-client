@@ -79,6 +79,13 @@ File > Cache can purge the gateway's cache. Anyone who can reach the gateway can
   **Units** (model and radar bars) sets distance in miles (default), km or nm and height in kft (default) or km: the
   section length, the height axes, the radar distance ticks, Top and nearby-radar list, and the readout (ft or m,
   distance from the radar, nearest beam height). Switching the height unit keeps about the same radar Top.
+- **Cities in cross section labels**: the **Cities** box in the cross section bar (off by default; the choice is kept)
+  adds latitude/longitude and the most populous nearby place (WarnGen's city list) under each distance label for
+  model, RTMA and radar sections, and puts "12 mi NE of Wichita, KS" in the hover readout.
+- **RTMA cross section**: Source → RTMA (surface analysis). RTMA has no levels, so the section is a set of strips along
+  the line sharing the distance axis: temperature and dewpoint, wind speed and gusts (with barbs), relative humidity,
+  visibility, sky cover, surface pressure and elevation; **Show** picks the strips (kept). It opens on the newest
+  analysis hour and steps hour by hour like other sections; the readout lists every field at the cursor.
 - **Radar cross section**: Radar → any WSR-88D → Radar Cross Section, or Source → Radar tilts in the cross section bar.
   Products: reflectivity, velocity, ZDR, CC, KDP and hydrometeor class (TDWR: reflectivity and velocity). Uses each
   tilt's latest sweep at the frame time, along the same baselines as model sections. Display is Interpolated (between beam

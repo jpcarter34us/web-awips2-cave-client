@@ -38,3 +38,13 @@ test('radar section top keeps about the same height when the unit changes', () =
   assert.deepEqual(topChoices('km').map(t => t[1]), ['6 km', '9 km', '12 km', '15 km', '18 km']);
   assert.equal(snapTop(30 * 304.8, 'km'), 9000); assert.equal(snapTop(12000, 'kft'), Math.round(40 * 304.8));
 });
+
+test('placeNear prefers the biggest place in range and names the direction', async () => {
+  const { placeNear, placeText } = await import('../src/xscalc.ts');
+  const P = [{ lon: -97.34, lat: 37.69, name: 'Wichita', st: 'KS', pop: 397000 }, { lon: -97.30, lat: 37.75, name: 'Park City', st: 'KS', pop: 8000 }, { lon: -95.69, lat: 39.05, name: 'Topeka', st: 'KS', pop: 126000 }];
+  const a = placeNear(P, -97.30, 37.75, 20e3)!; assert.equal(a.p.name, 'Wichita'); assert.equal(a.dir, 'NNE'); near(a.d, 7540, 100);
+  assert.equal(placeNear(P, -97.30, 37.75, 3e3)!.p.name, 'Park City');
+  assert.equal(placeNear(P, -100, 35, 40e3), null);
+  assert.equal(placeText(placeNear(P, -97.34, 37.69, 10e3)!, 'mi'), 'Wichita, KS');
+  assert.match(placeText(a, 'mi'), /^5(\.\d)? mi NNE of Wichita, KS$/);
+});

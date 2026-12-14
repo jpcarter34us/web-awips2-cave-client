@@ -602,6 +602,17 @@ def model_sounding(model: str, lat: float, lon: float, ref: int = 0, fcst: int =
     return edex.cache.get(k, 1800, lambda: derive.model_sounding(model, lat, lon, ref, fcst, valid))
 
 
+@app.get("/api/xsect/sfc")
+def cross_section_sfc(model: str, lat1: float, lon1: float, lat2: float, lon2: float, ref: int, fcst: int = 0):
+    """A surface analysis (RTMA) sampled along the line: temperature, dewpoint, wind, gust, RH, visibility, sky, pressure."""
+    a = [round(x, 2) for x in (lat1, lon1, lat2, lon2)]
+    key = ("xsfc1", edex.HOST, model, *a, ref, fcst)
+    go = lambda: xsect.build_sfc(model, *a, ref, fcst, pack)
+    if time.time() * 1000 - ref > 3 * 3600e3:
+        return cached_bin(key, go)
+    return Response(edex.cache.get(key, 600, go), media_type="application/octet-stream", headers={"Cache-Control": "max-age=300"})
+
+
 @app.get("/api/xsect")
 def cross_section(model: str, lat1: float, lon1: float, lat2: float, lon2: float, ref: int, fcst: int):
     a = [round(x, 2) for x in (lat1, lon1, lat2, lon2)]

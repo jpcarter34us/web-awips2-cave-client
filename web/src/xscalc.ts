@@ -60,3 +60,27 @@ export function fmtHt(m: number, u: HtUnit, keep = false) { const v = m / M_PER[
 export function topChoices(u: HtUnit): [number, string][] { return (u === 'kft' ? [20, 30, 40, 50, 60] : [6, 9, 12, 15, 18]).map(k => [Math.round(k * M_PER[u]), `${k} ${u}`]); }
 /** The offered top nearest a height in metres (so switching units keeps about the same top). */
 export function snapTop(m: number, u: HtUnit) { return topChoices(u).reduce((a, b) => Math.abs(b[0] - m) < Math.abs(a[0] - m) ? b : a)[0]; }
+
+// ---------------------------------------------------------------- places along a section
+export interface Place { lon: number; lat: number; name: string; st: string; pop: number }
+const COMPASS = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW'];
+/**
+ * The place to name for a point: the most populous within `radius` metres (the nearest when none has a population),
+ * with its distance (m) and the compass point from it to the point. null when nothing is that close.
+ */
+export function placeNear(places: Place[], lon: number, lat: number, radius: number): { p: Place; d: number; dir: string } | null {
+  const c = Math.cos(lat * Math.PI / 180), dl = radius / 111e3;
+  let best: Place | null = null, bd = 0;
+  for (const p of places) {
+    if (Math.abs(p.lat - lat) > dl || Math.abs(p.lon - lon) * c > dl) continue;
+    const d = Math.hypot((p.lon - lon) * c, p.lat - lat) * 111.2e3; if (d > radius) continue;
+    if (!best || p.pop > best.pop || (p.pop === best.pop && d < bd)) { best = p; bd = d; }
+  }
+  if (!best) return null;
+  const az = Math.atan2((lon - best.lon) * c, lat - best.lat) * 180 / Math.PI;
+  return { p: best, d: bd, dir: COMPASS[Math.round(((az % 360) + 360) % 360 / 22.5) % 16] };
+}
+/** "Wichita, KS" when close, else "12 mi NE of Wichita, KS". */
+export function placeText(n: { p: Place; d: number; dir: string }, u: DistUnit, near = 5000) {
+  const at = `${n.p.name}${n.p.st ? `, ${n.p.st}` : ''}`; return n.d < near ? at : `${fmtDist(n.d, u)} ${n.dir} of ${at}`;
+}
