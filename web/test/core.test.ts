@@ -38,3 +38,11 @@ test('RRFS polar stereographic corners match EDEX', () => {
   const g = { crs: { name: 'Stereographic_North_Pole', params: { semi_major: 6371229, central_meridian: -112, Standard_Parallel_1: 60, scale_factor: 1 }, a: 0, rf: 0 }, nx: 23, ny: 25, extent: [1355929.7500178963, -6166383.449168081, 1654929.7500178963, -5841383.449168081] as [number, number, number, number] };
   let p = gridLL(g, 0, 0); near(p[0], -98.88527, .001); near(p[1], 36.407745, .001); p = gridLL(g, 22, 24); near(p[0], -97.01828, .001); near(p[1], 33.58595, .001);
 });
+
+test('text products: ages and find-in-text pieces', async () => {
+  const { ageOf, splitMatches } = await import('../src/textcalc.ts');
+  const now = Date.UTC(2026, 11, 20, 21, 0);
+  assert.equal(ageOf(now - 20e3, now), 'just now'); assert.equal(ageOf(now - 17 * 60e3, now), '17 min ago'); assert.equal(ageOf(now - 5 * 3600e3, now), '5 h ago'); assert.equal(ageOf(now - 4 * 86400e3, now), '4 d ago'); assert.equal(ageOf(null, now), '');
+  assert.deepEqual(splitMatches('Heavy snow, SNOW and snowfall', 'snow'), ['Heavy ', 'snow', ', ', 'SNOW', ' and ', 'snow', 'fall']);
+  assert.deepEqual(splitMatches('abc', ''), ['abc']); assert.deepEqual(splitMatches('abc', 'x'), ['abc']);
+});

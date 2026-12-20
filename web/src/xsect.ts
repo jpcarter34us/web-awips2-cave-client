@@ -6,7 +6,7 @@ import { barb, selectTimes, zlabel, type Entry, type LoadMode, type Scene } from
 import type { Display, Tool } from './display.ts';
 import { HYDRO, cm, cmapBytes, cmapNames } from './style.ts';
 import { DIST_UNITS, FIELDS, HT_UNITS, KT, M_PER, distUnit, fmtDist, fmtHt, fmtHtFine, htUnit, inUnit, placeNear, placeText, snapTop, toRows, topChoices, type DistUnit, type HtUnit, type Place, type TUnit, type XS } from './xscalc.ts';
-import { field, h, onPrefs, prefs, select } from './ui.ts';
+import { field, h, onPrefs, prefs, select, win, type Win } from './ui.ts';
 import { FULL, boxSpan, isFull, panSpan, zoomSpan, type Span } from './plotcalc.ts';
 import { Pinch, Taps } from './gesture.ts';
 
@@ -28,6 +28,7 @@ export const RX_PRODS: Record<string, RProd> = {
   hc: { name: 'Hydrometeor Class (HC)', code: 165, unit: '', cmap: 'Radar/DualPol/Hydrometeor Class', min: 0, max: 255, dec: 0, ticks: [], cat: true },
 };
 export const XS_MODELS: [string, string][] = [['RAP13', 'RAP (13 km)'], ['GFS20', 'GFS (20 km)'], ['GFS1p0', 'GFS Global (1°)'], ['AIGFS', 'AIGFS'], ['RRFS-NA', 'RRFS North America'], ['HRRR', 'HRRR'], ['RTMA', 'RTMA (surface analysis)']];
+export type XsPlace = 'dock' | 'float' | 'window';
 /** Surface analyses: no levels, so the section is a trace of each field along the line. */
 const SFC_MODELS = new Set(['RTMA']);
 /** A surface trace: fields sampled at n points (T, Td °C; u, v, gust kt; rh, sky %; vis m; p mb; z m). */
@@ -106,8 +107,41 @@ export class CrossSection {
     if (d?.mode === 'box') { const X = (f: number) => g.x0 + f * (g.x1 - g.x0), Y = (f: number) => g.y0 + f * (g.y1 - g.y0); c.fillStyle = 'rgba(255,210,74,.12)'; c.strokeStyle = '#ffd24a'; c.lineWidth = 1; c.setLineDash([4, 3]); c.fillRect(X(d.x), Y(d.y), X(d.mx) - X(d.x), Y(d.my) - Y(d.y)); c.strokeRect(X(d.x) + .5, Y(d.y) + .5, X(d.mx) - X(d.x), Y(d.my) - Y(d.y)); c.setLineDash([]); }
     if (this.zoomed) { c.font = '11px system-ui'; c.textAlign = 'right'; c.textBaseline = 'middle'; const t = `Zoomed x${(1 / (this.zx[1] - this.zx[0])).toFixed(1)} along, x${(1 / (this.zy[1] - this.zy[0])).toFixed(1)} up  (double-click to reset)`, w = c.measureText(t).width; c.fillStyle = 'rgba(0,0,0,.75)'; c.fillRect(g.x1 - w - 8, g.y0 + 2, w + 8, 16); c.fillStyle = '#ffd24a'; c.fillText(t, g.x1 - 4, g.y0 + 10); }
   }
-  constructor(private onClose: () => void) {
-    const grip = h('div', { class: 'xsgrip', title: 'Drag to resize' }), plot = h('div', { class: 'sndplot' }, this.cv, this.msg, this.read, this.note); this.el.append(grip, this.ctl, plot); this.el.style.height = Math.round(innerHeight * .45) + 'px';
+  // ---- where the section lives: docked under the map (default), a floating panel, or its own browser window
+  /** The setting (kept); `where` is where it is now (a closed popup docks it until next time). */
+  private placePref: XsPlace = (['float', 'window'] as const).find(v => v === localStorage.getItem('xsPlace')) ?? 'dock';
+  private where: XsPlace = 'dock'; private fwin: Win | null = null; private popup: Window | null = null; private moving = false; private plot!: HTMLElement; private pro: ResizeObserver | null = null; private closing = false;
+  private unload = () => this.popup?.close();
+  /** Put the section where the setting says (or `to`). A blocked popup falls back to the floating panel. */
+  mount(to: XsPlace = this.placePref) {
+    this.moving = true;
+    try {
+      if (this.fwin) { const w = this.fwin; this.fwin = null; w.close(); }
+      if (this.popup) { const pw = this.popup; this.popup = null; this.pro?.disconnect(); this.pro = null; removeEventListener('pagehide', this.unload); this.dock(this.el); pw.close(); }
+      this.el.classList.toggle('floating', to !== 'dock'); if (to !== 'dock' && this.max) { this.max = false; this.el.classList.remove('max'); }
+      if (to === 'window') {
+        const W = Math.min(1100, screen.availWidth - 40), H = Math.min(520, screen.availHeight - 80), pw = window.open('', 'webcave-xsect', `popup,width=${W},height=${H}`);
+        if (!pw) { this.say('The browser blocked the cross section window, so it is floating instead. Allow popups for this site to use a separate window.'); to = 'float'; this.el.classList.add('floating'); }
+        else {
+          const d = pw.document; d.title = 'Cross Section - Web CAVE'; d.head.replaceChildren(...[...document.head.querySelectorAll('style, link[rel="stylesheet"]')].map(n => d.importNode(n, true)));
+          d.body.className = 'xswin'; d.body.replaceChildren(this.el); this.popup = pw;
+          // Observers from this window do not see the popup's layout, so watch it from the popup's own.
+          this.pro = new (pw as unknown as typeof globalThis).ResizeObserver(() => this.draw()); this.pro.observe(this.plot); pw.addEventListener('resize', () => this.draw());
+          pw.addEventListener('pagehide', () => { if (this.popup !== pw) return; this.popup = null; this.pro?.disconnect(); this.pro = null; removeEventListener('pagehide', this.unload); if (!this.closing) { this.where = 'dock'; this.el.classList.remove('floating'); this.dock(this.el); this.controls(); this.draw(); } });
+          addEventListener('pagehide', this.unload);
+        }
+      }
+      if (to === 'float') {
+        const { win: w } = win('xsfloat', 'Cross Section', Math.min(1100, innerWidth - 40), Math.min(460, innerHeight - 120), () => { if (!this.moving && this.fwin === w) { this.fwin = null; this.close(); } });
+        w.body.classList.add('xsbody'); w.body.replaceChildren(this.el); this.fwin = w;
+      }
+      if (to === 'dock') this.dock(this.el);
+      this.where = to;
+    } finally { this.moving = false; }
+    if (this.d) { this.controls(); this.draw(); this.d.redraw(); }
+  }
+  constructor(private onClose: () => void, private dock: (el: HTMLElement) => void, private say: (t: string) => void = () => { }) {
+    const grip = h('div', { class: 'xsgrip', title: 'Drag to resize' }), plot = this.plot = h('div', { class: 'sndplot' }, this.cv, this.msg, this.read, this.note); this.el.append(grip, this.ctl, plot); this.el.style.height = Math.round(innerHeight * .45) + 'px';
     grip.onpointerdown = e => { grip.setPointerCapture(e.pointerId); grip.onpointermove = m => { this.el.style.height = Math.max(170, Math.min(innerHeight - 180, this.el.getBoundingClientRect().bottom - m.clientY)) + 'px'; }; grip.onpointerup = () => { grip.onpointermove = null; }; };
     this.ro = new ResizeObserver(() => this.draw()); this.ro.observe(plot);
     this.cv.onpointermove = e => {
@@ -157,7 +191,7 @@ export class CrossSection {
     if (this.d) this.d.tools = this.d.tools.filter(t => t !== this.tool); this.d = d; d.tools.push(this.tool);
     if (!this.line) { const s = getLines()[this.letter]; this.line = s ?? this.across(90); void this.newLine(false); } d.redraw();
   }
-  close() { clearInterval(this.playing); this.ro.disconnect(); this.unpref(); this.d.tools = this.d.tools.filter(t => t !== this.tool); this.d.redraw(); this.el.remove(); this.onClose(); }
+  close() { if (this.closing) return; this.closing = true; const fw = this.fwin; this.fwin = null; fw?.close(); this.popup?.close(); this.popup = null; this.pro?.disconnect(); removeEventListener('pagehide', this.unload); clearInterval(this.playing); this.ro.disconnect(); this.unpref(); this.d.tools = this.d.tools.filter(t => t !== this.tool); this.d.redraw(); this.el.remove(); this.onClose(); }
   private across(az: number): Baseline { const w = this.d.el.clientWidth, H = this.d.el.clientHeight, [lo, la] = this.d.llAt(w / 2, H / 2), L = Math.max(60e3, Math.min(3000e3, this.d.mpp * Math.min(w, H * 1.5) * .35)); return { a: dest(lo, la, az + 180, L), b: dest(lo, la, az, L) }; }
   private setLine(l: Baseline) { this.line = l; void this.newLine(); }
   private async newLine(save = true) {
@@ -205,7 +239,7 @@ export class CrossSection {
     const e = this.entries[this.i], opt = (none: boolean): [string, string][] => [...(none ? [['none', 'None'] as [string, string]] : []), ...Object.entries(FIELDS).map(([k, f]) => [k, f.name] as [string, string])], re = () => { this.controls(); this.draw(); }, btn = (t: string, l: string, f: () => void, on = false) => h('button', { title: l, 'aria-label': l, class: on ? 'on' : '', onclick: f }, t), chk = (l: string, v: boolean, f: (b: boolean) => void) => { const c = h('input', { type: 'checkbox', checked: v, onchange: () => f(c.checked) }); return h('label', { class: 'field' }, c, l); };
     const srcSel = field('Source', select([...XS_MODELS, ['radar', 'Radar tilts']], this.src === 'radar' ? 'radar' : this.model, v => v === 'radar' ? this.setRadar() : this.setModel(v)));
     const tail = [chk('Follow map time', this.sync, v => { this.sync = v; if (v) this.follow(); }), btn('◀', 'Previous time', () => this.go(this.i - 1)), btn(this.playing ? '⏸' : '⟳', 'Loop the section', () => this.play(), !!this.playing), btn('▶', 'Next time', () => this.go(this.i + 1)),
-      h('span', { class: 'frame' }, e ? (this.src === 'radar' ? zlabel(e.valid) : `F${String(e.fcst / 3600).padStart(3, '0')} ${zlabel(e.valid)}`) : ''), ...(prefs.plotZoom ? [btn('⬚ Box zoom', 'Box zoom: drag a box on the section to zoom to it. Off: dragging pans. Shift-drag does the other one; the wheel always zooms.', () => { prefs.dragBox = !prefs.dragBox; }, prefs.dragBox)] : []), ...(this.zoomed ? [btn('Reset zoom', 'Back to the whole section (or double-click it)', () => this.resetZoom())] : []), btn(this.max ? 'Restore' : 'Maximize', 'Maximize the section', () => { this.max = !this.max; this.el.classList.toggle('max', this.max); this.controls(); }), btn('✕', 'Close cross section', () => this.close())];
+      h('span', { class: 'frame' }, e ? (this.src === 'radar' ? zlabel(e.valid) : `F${String(e.fcst / 3600).padStart(3, '0')} ${zlabel(e.valid)}`) : ''), ...(prefs.plotZoom ? [btn('⬚ Box zoom', 'Box zoom: drag a box on the section to zoom to it. Off: dragging pans. Shift-drag does the other one; the wheel always zooms.', () => { prefs.dragBox = !prefs.dragBox; }, prefs.dragBox)] : []), ...(this.zoomed ? [btn('Reset zoom', 'Back to the whole section (or double-click it)', () => this.resetZoom())] : []), ...this.placeCtl(), btn('✕', 'Close cross section', () => this.close())];
     const base = [field('Baseline', select(LET, this.letter, v => { this.letter = v; localStorage.setItem('xsLetter', v); const s = getLines()[v]; this.setLine(s ?? this.across(90)); this.controls(); })), btn('Draw', 'Draw a new baseline: press and drag on the map', () => { this.drawing = true; this.d.el.classList.add('tooling'); this.controls(); this.draw(); }, this.drawing), btn('W-E', 'West to east through the map center', () => this.setLine(this.across(90))), btn('S-N', 'South to north through the map center', () => this.setLine(this.across(0))), btn('Flip', 'Swap the two ends', () => this.setLine({ a: this.line.b, b: this.line.a }))];
     const cityChk = chk('Cities', this.cities, v => { this.cities = v; localStorage.setItem('xsCities', v ? '1' : '0'); if (v) void this.loadPlaces(); this.draw(); });
     cityChk.title = 'Name the nearest sizeable place under each distance label, and in the readout';
@@ -229,7 +263,7 @@ export class CrossSection {
     this.ctl.replaceChildren(h('b', {}, 'Cross Section'), srcSel,
       field('Baseline', select(LET, this.letter, v => { this.letter = v; localStorage.setItem('xsLetter', v); const s = getLines()[v]; this.setLine(s ?? this.across(90)); this.controls(); })), btn('Draw', 'Draw a new baseline: press and drag on the map', () => { this.drawing = true; this.d.el.classList.add('tooling'); this.controls(); this.draw(); }, this.drawing), btn('W-E', 'West to east through the map center', () => this.setLine(this.across(90))), btn('S-N', 'South to north through the map center', () => this.setLine(this.across(0))), btn('Flip', 'Swap the two ends', () => this.setLine({ a: this.line.b, b: this.line.a })),
       field('Image', select(opt(true), this.img, v => { this.img = v; this.cmap = ''; re(); })), field('Colormap', select([['', 'Default'], ...cmapNames().map(n => [n, n] as [string, string])], this.cmap, v => { this.cmap = v; this.draw(); })), field('Contours', select(opt(true), this.c1, v => { this.c1 = v; re(); })), select(opt(true), this.c2, v => { this.c2 = v; re(); }), field('Temp', select([['C', '°C'], ['F', '°F']], this.tunit, v => { this.tunit = v as TUnit; localStorage.setItem('xsTemp', v); this.draw(); })), this.units(), field('Top', select([['100', '100 mb'], ['200', '200 mb'], ['300', '300 mb'], ['500', '500 mb'], ['700', '700 mb']], String(this.top), v => { this.top = +v; this.zy = FULL; this.controls(); this.draw(); })), chk('Wind', this.barbs, v => { this.barbs = v; this.draw(); }), chk('Terrain', this.terrain, v => { this.terrain = v; this.draw(); }), cityChk, chk('Follow map time', this.sync, v => { this.sync = v; if (v) this.follow(); }),
-      btn('◀', 'Previous time', () => this.go(this.i - 1)), btn(this.playing ? '⏸' : '⟳', 'Loop the section', () => this.play(), !!this.playing), btn('▶', 'Next time', () => this.go(this.i + 1)), h('span', { class: 'frame' }, e ? `F${String(e.fcst / 3600).padStart(3, '0')} ${zlabel(e.valid)}` : ''), ...(prefs.plotZoom ? [btn('⬚ Box zoom', 'Box zoom: drag a box on the section to zoom to it. Off: dragging pans. Shift-drag does the other one; the wheel always zooms.', () => { prefs.dragBox = !prefs.dragBox; }, prefs.dragBox)] : []), ...(this.zoomed ? [btn('Reset zoom', 'Back to the whole section (or double-click it)', () => this.resetZoom())] : []), btn(this.max ? 'Restore' : 'Maximize', 'Maximize the section', () => { this.max = !this.max; this.el.classList.toggle('max', this.max); this.controls(); }), btn('✕', 'Close cross section', () => this.close()));
+      btn('◀', 'Previous time', () => this.go(this.i - 1)), btn(this.playing ? '⏸' : '⟳', 'Loop the section', () => this.play(), !!this.playing), btn('▶', 'Next time', () => this.go(this.i + 1)), h('span', { class: 'frame' }, e ? `F${String(e.fcst / 3600).padStart(3, '0')} ${zlabel(e.valid)}` : ''), ...(prefs.plotZoom ? [btn('⬚ Box zoom', 'Box zoom: drag a box on the section to zoom to it. Off: dragging pans. Shift-drag does the other one; the wheel always zooms.', () => { prefs.dragBox = !prefs.dragBox; }, prefs.dragBox)] : []), ...(this.zoomed ? [btn('Reset zoom', 'Back to the whole section (or double-click it)', () => this.resetZoom())] : []), ...this.placeCtl(), btn('✕', 'Close cross section', () => this.close()));
   }
   /** Each tilt's latest sweep at or before the frame, sampled along the line. */
   private async loadRadar(e: Entry, l: Baseline): Promise<RX> {
@@ -251,7 +285,7 @@ export class CrossSection {
   }
   private data() { const e = this.entries[this.i], v = e && this.cache.get(this.key(e)); return v && v !== 'busy' && !(v instanceof Error) ? v : null; }
   private draw() {
-    const P = this.cv.parentElement!, W = P.clientWidth, H = P.clientHeight, dpr = Math.min(2, devicePixelRatio || 1); if (W < 60 || H < 40) return; this.cv.width = W * dpr; this.cv.height = H * dpr; this.cv.style.width = W + 'px'; this.cv.style.height = H + 'px';
+    const P = this.cv.parentElement!, W = P.clientWidth, H = P.clientHeight, dpr = Math.min(2, (this.el.ownerDocument.defaultView ?? window).devicePixelRatio || 1); if (W < 60 || H < 40) return; this.cv.width = W * dpr; this.cv.height = H * dpr; this.cv.style.width = W + 'px'; this.cv.style.height = H + 'px';
     const c = this.cv.getContext('2d')!; c.scale(dpr, dpr); c.fillStyle = '#000'; c.fillRect(0, 0, W, H); const e = this.entries[this.i], v = e && this.cache.get(this.key(e)), x = this.data(); if (!x || !e) this.resample();
 this.msg.textContent = this.drawing ? 'Press and drag on the map to draw the line' : this.err ? `Could not load times: ${this.err}` : v instanceof Error ? `Could not load: ${v.message}` : !x ? (this.src === 'radar' ? 'Loading radar tilts...' : this.sfc ? 'Sampling the analysis along the line...' : 'Sampling the model along the line...') : ''; this.note.textContent = ''; if (!x || !e) return;
     if ('rng' in x) { this.drawRadar(c, W, H, x, e); return; }
@@ -431,6 +465,12 @@ this.msg.textContent = this.drawing ? 'Press and drag on the map to draw the lin
     if (ok(f.rh)) parts.push(`RH ${Math.round(f.rh[i])}%`); if (ok(f.vis)) parts.push(`vis ${(f.vis[i] / 1609.344).toFixed(f.vis[i] < 8000 ? 1 : 0)} mi`); if (ok(f.sky)) parts.push(`sky ${Math.round(f.sky[i])}%`);
     if (ok(f.p)) parts.push(`${f.p[i].toFixed(1)} mb`); if (ok(f.z)) parts.push(this.hunit === 'kft' ? `${Math.round(f.z[i] * 3.28084)} ft` : `${Math.round(f.z[i])} m`);
     this.read.textContent = parts.join('   ');
+  }
+  /** Window setting, and Maximize while docked. */
+  private placeCtl() {
+    const sel = select([['dock', 'Docked'], ['float', 'Floating'], ['window', 'Separate window']], this.where, v => { this.placePref = v as XsPlace; localStorage.setItem('xsPlace', v); this.mount(v as XsPlace); });
+    sel.title = 'Where the cross section sits: docked under the map (default), a floating panel over it, or its own browser window (closing that window docks it again)';
+    return [field('Window', sel), ...(this.where === 'dock' ? [h('button', { title: 'Maximize the section', 'aria-label': 'Maximize the section', class: '', onclick: () => { this.max = !this.max; this.el.classList.toggle('max', this.max); this.controls(); } }, this.max ? 'Restore' : 'Maximize')] : [])];
   }
   private makeTool(): Tool {
     let grab: null | 'a' | 'b' | 'new' | { ll: XY; l: Baseline } = null, moved = false;

@@ -16,6 +16,7 @@ import derive
 import xsect
 import noaa
 import level2
+import textprod
 from concurrent.futures import ThreadPoolExecutor
 from collections import OrderedDict
 import threading
@@ -35,7 +36,8 @@ async def on_error(_: Request, e: Exception):
     msg = str(e.args[0]) if e.args else str(e)
     if "exception thrown:" in msg:
         msg = msg.split("exception thrown:")[-1]
-    return JSONResponse({"error": msg.strip().split("\n")[0][:300] or type(e).__name__}, 404 if missing else 502)
+    code = 404 if missing else 403 if isinstance(e, PermissionError) else 502
+    return JSONResponse({"error": msg.strip().split("\n")[0][:300] or type(e).__name__}, code)
 
 
 def prune():
@@ -600,6 +602,37 @@ def model_sounding(model: str, lat: float, lon: float, ref: int = 0, fcst: int =
     valid = round(valid / 1800e3) * 1800000 if valid else 0
     k = ("ms", model, round(lat, 2), round(lon, 2), ref, fcst, valid)
     return edex.cache.get(k, 1800, lambda: derive.model_sounding(model, lat, lon, ref, fcst, valid))
+
+
+@app.get("/api/text/catalog")
+def text_catalog():
+    """The national centres' products in EDEX's text database, and the WFO types the NWS API source offers."""
+    return {"edex": textprod.catalog(), "nws": {"enabled": textprod.nws_enabled(), "types": textprod.WFO_TYPES}}
+
+
+@app.get("/api/text/edex")
+def text_edex(id: str, n: int = Query(20, ge=1, le=60)):
+    """Versions of a catalog entry or any AFOS ID from EDEX's text database, newest first."""
+    out = edex.cache.get(("text", id.upper(), n), 45, lambda: textprod.edex_products(id, n))
+    if not out:
+        raise KeyError(f"EDEX has no {id.upper()} products")
+    return JSONResponse(out, headers={"Cache-Control": "max-age=30"})
+
+
+@app.get("/api/text/nws/list")
+def text_nws_list(type: str, office: str):
+    """WFO products from the NWS public API (opt-in in the browser): the latest of a type for an office."""
+    return JSONResponse(edex.cache.get(("nwsl", type.upper(), office.upper()), 60, lambda: textprod.nws_list(type, office)), headers={"Cache-Control": "max-age=60"})
+
+
+@app.get("/api/text/nws/product")
+def text_nws_product(id: str):
+    return JSONResponse(edex.cache.get(("nwsp", id), 3600, lambda: textprod.nws_product(id)), headers={"Cache-Control": "max-age=3600"})
+
+
+@app.get("/api/text/nws/offices")
+def text_nws_offices(type: str):
+    return edex.cache.get(("nwso", type.upper()), 3600, lambda: textprod.nws_offices(type))
 
 
 @app.get("/api/xsect/sfc")

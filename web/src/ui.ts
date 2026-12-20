@@ -85,6 +85,9 @@ export const prefs = {
   /** Double-click (double tap) a watch, warning or advisory while sampling to open its text (on unless turned off). */
   get wwaDblText() { return localStorage.getItem('wwaDblText') !== '0'; },
   set wwaDblText(v: boolean) { localStorage.setItem('wwaDblText', v ? '1' : '0'); listeners.forEach(f => f()); },
+  /** Text Products: also fetch local WFO products from api.weather.gov (off by default: EDEX only). */
+  get nwsText() { return localStorage.getItem('nwsText') === '1'; },
+  set nwsText(v: boolean) { localStorage.setItem('nwsText', v ? '1' : '0'); listeners.forEach(f => f()); },
   /** Model-estimated cloud-top height in the sample of IR satellite channels (on unless turned off). */
   get irCloudTop() { return localStorage.getItem('irCloudTop') !== '0'; },
   set irCloudTop(v: boolean) { localStorage.setItem('irCloudTop', v ? '1' : '0'); listeners.forEach(f => f()); },

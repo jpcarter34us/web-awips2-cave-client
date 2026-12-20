@@ -79,6 +79,22 @@ File > Cache can purge the gateway's cache. Anyone who can reach the gateway can
   **Units** (model and radar bars) sets distance in miles (default), km or nm and height in kft (default) or km: the
   section length, the height axes, the radar distance ticks, Top and nearby-radar list, and the readout (ft or m,
   distance from the radar, nearest beam height). Switching the height unit keeps about the same radar Top.
+- **Cross section window**: **Window** in the cross section bar picks where it sits: **Docked** under the map (default),
+  **Floating** (a movable, resizable panel over the map; its ✕ closes the section) or **Separate window** (its own browser
+  window, e.g. on another monitor; closing that window docks the section again). The choice is kept. If the browser blocks
+  the popup, the section floats instead and a message says to allow popups for the site.
+- **Text Products** (toolbar **Text**, or Tools → Text Products...): browse product text the way CAVE's text workstation
+  does. **National (EDEX)** lists what this EDEX's text database holds, grouped by centre: SPC mesoscale discussions,
+  watches, watch probabilities, Day 1-3 and 4-8 outlooks and fire weather points; WPC short-range and extended
+  discussions, MPDs, excessive rainfall and heavy snow discussions, storm summaries and the Alaska/Hawaii/international
+  desks; NHC outlooks, discussions and advisories; CPC outlook discussions; AWC convective SIGMETs; SDM notices. Type any
+  AFOS ID (SWODY1, SEL5, TCPAT2...) in the box to get it directly. **Versions** lists the issues EDEX holds, newest first,
+  with their age; **Auto-update** (on) checks every minute and marks new issues **NEW**, following the newest only if you
+  were reading the newest. Find in text highlights matches (Enter steps through them); A−/A+ size the text; Copy copies it.
+  Unidata's EDEX has no local WFO products (AFD, HWO, LSR, SPS, ZFP...). **WFO products from the NWS API** (the checkbox in
+  the window, or Options → WFO Text Products from NWS API; **off by default**) adds a **WFO (NWS API)** tab that gets them
+  from api.weather.gov through the gateway: pick an office (your home office first) and a product type. Each product says
+  which source it came from.
 - **Cities in cross section labels**: the **Cities** box in the cross section bar (off by default; the choice is kept)
   adds latitude/longitude and the most populous nearby place (WarnGen's city list) under each distance label for
   model, RTMA and radar sections, and puts "12 mi NE of Wichita, KS" in the hover readout.
@@ -262,7 +278,9 @@ Everything comes from EDEX except SPC outlooks and mesoscale discussions (spc.no
 mapservices.weather.noaa.gov) and WPC coded surface fronts (wpc.ncep.noaa.gov), which EDEX does not carry. The gateway
 fetches those and caches them for a few minutes, so it needs outbound HTTPS to those hosts as well as to EDEX. With
 `RADAR3D=1` it also downloads NEXRAD Level II from unidata-nexrad-level2.s3.amazonaws.com and
-unidata-nexrad-level2-chunks.s3.amazonaws.com (public, no key).
+unidata-nexrad-level2-chunks.s3.amazonaws.com (public, no key). Text Products read EDEX's text database; only if a user turns on **WFO products from the NWS API**
+does the gateway also ask api.weather.gov (product lists and text only). Set `NWS_API=0` on the gateway to turn that
+source off for everyone.
 
 ## Layout
 
@@ -284,6 +302,7 @@ unidata-nexrad-level2-chunks.s3.amazonaws.com (public, no key).
 | `web/src/activity.ts` | Load log window: products' frame status and the gateway request log (`api.ts`) |
 | `web/src/storms.ts`, `stormcalc.ts` | Radar storm tracks (STI): drawing, hover and click; paths and places ahead |
 | `web/src/sites.ts` | Clickable RAOB and WSR-88D site layers |
+| `server/textprod.py`, `server/test_textprod.py`, `web/src/textpane.ts`, `textcalc.ts` | Text Products: EDEX text database by AFOS ID, catalog of national products, opt-in NWS API for WFO products; tests |
 | `web/src/warngen.ts` | Practice WarnGen. Text only; nothing can be transmitted |
 | `server/level2.py`, `server/test_level2.py` | 3D Radar: Level II archive, decoder, KDP, velocity dealiasing, 3D gridding, EDEX tilt fallback, terrain; tests |
 | `web/src/radar3d.ts`, `r3dgl.ts`, `r3dcalc.ts`, `r3dworker.ts` | 3D Radar perspective: UI and loop, WebGL ray-marcher, camera and sampling maths, storm tools (tops, VIL, MESH, cell tracking, storm-relative velocity) |
