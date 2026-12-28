@@ -129,6 +129,11 @@ File > Cache can purge the gateway's cache. Anyone who can reach the gateway can
   shows them). CAVE → Preferences → Mobile and touch shows the detected device and turns gestures, the double-tap action
   (pin a sample, zoom in or nothing) and the phone side-pane default on or off. iPads report themselves as Macs, so an
   iPad is recognised by its touch points.
+  **Side pane drawer** (Preferences → Mobile and touch → "Side panes slide out from a Panes button in mobile layout",
+  off by default): in mobile layout a **Panes** tab on the left edge of the map slides the four side panes out over the
+  map instead of squeezing it, with a **Hide ✕** button at the top. Tapping a pane swaps it into the main pane and hides
+  the drawer a moment later; tapping the dimmed map, Escape or CAVE → Side panes also hides it. The desktop layout is
+  unchanged.
   **Mobile layout** (View → Mobile Layout, or Preferences → Mobile and touch) is Automatic by default: phones and any
   window under 600 px wide or 500 px tall use a compact layout; On forces it everywhere and Off never uses it. The compact layout: the menus scroll sideways on one row,
   the toolbar keeps only previous / loop / next, the frame time and Sample, and **⋯** shows the rest (scale, Clear, load

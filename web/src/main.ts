@@ -70,6 +70,7 @@ function generalPrefs() {
   const bx = h('input', { type: 'checkbox', checked: prefs.dragBox, onchange: () => { prefs.dragBox = bx.checked; } });
   const tg = h('input', { type: 'checkbox', checked: prefs.touch, onchange: () => { prefs.touch = tg.checked; } });
   const cs = h('input', { type: 'checkbox', checked: prefs.centreSample, onchange: () => { prefs.centreSample = cs.checked; ui(); } });
+  const dr = h('input', { type: 'checkbox', checked: prefs.sideDrawer, onchange: () => { prefs.sideDrawer = dr.checked; drawerMode(); } });
   const ps = h('input', { type: 'checkbox', checked: prefs.phoneNoSides, onchange: () => { prefs.phoneNoSides = ps.checked; work.classList.toggle('nosides', mobileSides()); } });
   const touchBox = h('div', { style: 'display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--line);padding-top:8px' }, h('b', {}, 'Mobile and touch'),
     h('span', { class: 'hint' }, `This device: ${device.label}${device.touch ? ' (touch)' : ''}. Gestures are on by default on phones and tablets.`),
@@ -77,7 +78,8 @@ function generalPrefs() {
     h('label', { class: 'field', title: 'Pinch to zoom, two-finger drag, long press for the map or product menu, two-finger tap to zoom out. Also pinch in the Skew-T and cross sections.' }, tg, 'Touch gestures (pinch zoom, long press menus)'),
     field('Double tap on the map', select([['sample', 'Pin a sample readout'], ['zoom', 'Zoom in'], ['off', 'Nothing']], prefs.dblTap, v => { prefs.dblTap = v as DblTap; })),
     h('label', { class: 'field', title: 'With Sample on in mobile layout, a crosshair stays in the centre of the map and the readout shows what is under it; pan and zoom to move the map beneath it' }, cs, 'Sample at a fixed centre crosshair in mobile layout'),
-    h('label', { class: 'field', title: 'Phones start with the side panes hidden; CAVE > Side panes shows them' }, ps, 'Hide side panes in mobile layout (phones, or when On)'));
+    h('label', { class: 'field', title: 'Phones start with the side panes hidden; CAVE > Side panes shows them' }, ps, 'Hide side panes in mobile layout (phones, or when On)'),
+    h('label', { class: 'field', title: 'In mobile layout a Panes tab on the left edge of the map slides the side panes out over the map, with a Hide button. Tapping a pane swaps it into the main pane and hides them again.' }, dr, 'Side panes slide out from a Panes button in mobile layout'));
   const ct = h('input', { type: 'checkbox', checked: prefs.irCloudTop, onchange: () => { prefs.irCloudTop = ct.checked; for (const d of panes()) d.redraw(); } });
   const disp = h('div', { style: 'display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--line);padding-top:8px' }, h('b', {}, 'Display'),
     h('label', { class: 'field', title: 'Mouse wheel zooms about the cursor and dragging pans. The Box zoom button (or shift-drag) draws a box to zoom to. Double-click resets.' }, z, 'Zoom in Skew-T and cross sections (wheel to zoom, drag to pan)'),
@@ -279,7 +281,7 @@ function menus(): [string, () => Item[]][] {
   if (perspective === 'r3d' && r3d) return r3d.menus(() => [perspectiveItem(), { label: 'Preferences...', run: () => void preferences() }, null, { label: 'Keyboard, mouse and touch...', run: help }, { label: 'About...', run: about }]);
   const scale = (s: Scale): Item => ({ label: s.name, on: () => main.scale.name === s.name, run: () => main.setScale(s) });
   return [
-    ['CAVE', () => [perspectiveItem(), { label: 'Preferences...', run: () => void preferences() }, { label: 'Product Browser...', run: volumeBrowser }, ...(edexMulti ? [{ label: 'EDEX Server...', run: () => void openEdexPicker() }] : []), { label: 'Side panes', on: () => !work.classList.contains('nosides'), run: () => { work.classList.toggle('nosides'); } }, null, { label: 'Keyboard, mouse and touch...', run: help }, { label: 'About...', run: about }]],
+    ['CAVE', () => [perspectiveItem(), { label: 'Preferences...', run: () => void preferences() }, { label: 'Product Browser...', run: volumeBrowser }, ...(edexMulti ? [{ label: 'EDEX Server...', run: () => void openEdexPicker() }] : []), { label: 'Side panes', on: () => drawerOn() ? work.classList.contains('dopen') : !work.classList.contains('nosides'), run: () => { if (drawerOn()) drawer(!work.classList.contains('dopen')); else work.classList.toggle('nosides'); } }, null, { label: 'Keyboard, mouse and touch...', run: help }, { label: 'About...', run: about }]],
     ['File', () => [{ label: 'New Map (clear)', run: () => { main.clear(); main.setPanels(1); } }, { label: 'Clear All Panes', run: clearAll }, { label: 'Reload All Products', run: () => void reloadAll() }, null,
       { label: 'Procedures...', run: procedures }, { label: 'Restore Last Session', off: !localStorage.getItem('session'), run: () => void restoreSession() }, { label: 'Restore Last Session at Startup', on: () => localStorage.getItem('restoreAtStart') === '1', run: () => localStorage.setItem('restoreAtStart', localStorage.getItem('restoreAtStart') === '1' ? '0' : '1') }, null,
       { label: 'Cache...', run: () => void cacheDialog() }, { label: 'Reset CAVE...', run: resetAll }, null, { label: 'Export Image (PNG)', run: exportPng }]],
@@ -320,9 +322,22 @@ let compact = false;
 const mobileNow = () => prefs.mobile === 'on' || (prefs.mobile === 'auto' && (device.kind === 'phone' || innerWidth < 600 || innerHeight < 500));
 /** Side panes start hidden in mobile layout on a phone (or whenever mobile layout is forced on). */
 const mobileSides = () => prefs.phoneNoSides && prefs.mobile !== 'off' && (device.kind === 'phone' || prefs.mobile === 'on');
-function setMobile(v: MobileMode) { prefs.mobile = v; setCompact(); work.classList.toggle('nosides', mobileSides()); for (const d of panes()) d.redraw(); }
+function setMobile(v: MobileMode) { prefs.mobile = v; setCompact(); work.classList.toggle('nosides', mobileSides()); drawerMode(); for (const d of panes()) d.redraw(); }
+// ---- side pane drawer (mobile layout, with the preference on): the side panes slide out over the map
+const drawerBtn = h('button', { class: 'drawerbtn', title: 'Show the side panes', 'aria-label': 'Show the side panes', 'aria-expanded': 'false', onclick: () => drawer(true) }, h('span', {}, '▸'), h('span', { class: 'dlabel' }, 'Panes'));
+const drawerScrim = h('div', { class: 'drawerscrim', 'aria-hidden': 'true', onclick: () => drawer(false) });
+const drawerHead = h('div', { class: 'drawerhead' }, h('b', {}, 'Side panes'), h('span', { class: 'hint' }, 'Tap one to swap it into the main pane'), h('button', { class: 'drawerhide', title: 'Hide the side panes', 'aria-label': 'Hide the side panes', onclick: () => drawer(false) }, 'Hide ✕'));
+const drawerOn = () => compact && prefs.sideDrawer;
+/** Apply drawer mode (or leave it) after a layout or preference change. */
+function drawerMode() { const on = drawerOn(); work.classList.toggle('drawer', on); if (!on) drawer(false); }
+/** Open or close the drawer; closing returns focus to its button. */
+function drawer(open: boolean) {
+  const was = work.classList.contains('dopen'); work.classList.toggle('dopen', open && drawerOn()); const now = work.classList.contains('dopen');
+  drawerBtn.setAttribute('aria-expanded', String(now)); sideEl.setAttribute('aria-hidden', String(drawerOn() && !now));
+  if (now && !was) { for (const d of sides) d.redraw(); (drawerHead.querySelector('.drawerhide') as HTMLElement).focus({ preventScroll: true }); } else if (was && !now && drawerOn()) drawerBtn.focus({ preventScroll: true });
+}
 function setCompact() { const c = mobileNow(); if (c === compact) return; compact = c; document.documentElement.classList.toggle('compact', c); if (!c) tool.classList.remove('expanded'); ui(); }
-addEventListener('resize', setCompact);
+addEventListener('resize', () => { setCompact(); drawerMode(); });
 function stop(f: () => void) { main.looping = false; f(); ui(); }
 let uiQ = false; function ui() { if (!uiQ) { uiQ = true; requestAnimationFrame(() => { uiQ = false; drawUi(); }); } }
 function drawUi() {
@@ -580,6 +595,7 @@ function about() { const { win: w } = win('about', 'About Web CAVE', 440, 260); 
 // ------------------------------------------------------------ keys
 addEventListener('keydown', e => {
   if (/INPUT|TEXTAREA|SELECT/.test((e.target as HTMLElement).tagName)) return; const c = e.ctrlKey || e.metaKey, k = e.key;
+  if (k === 'Escape' && work.classList.contains('dopen')) { drawer(false); return; }
   if (perspective === 'r3d') { if (!c && !e.altKey && !document.querySelector('.menu') && r3d?.key(e)) e.preventDefault(); return; }
   if (c && k.toLowerCase() === 'l') { e.preventDefault(); return loopProps(); } if (c && k.toLowerCase() === 'i') { e.preventDefault(); return imageProps(); } if (c || e.altKey) return;
   const act: Record<string, () => void> = { ArrowLeft: () => stop(() => main.setFrame(main.idx - 1)), ArrowRight: () => stop(() => main.setFrame(main.idx + 1)), Home: () => stop(() => main.setFrame(0)), End: () => stop(() => main.setFrame(main.frames.length - 1)), ArrowUp: () => void main.stepTilt(1), ArrowDown: () => void main.stepTilt(-1), ' ': () => { main.looping = !main.looping; ui(); },
@@ -594,7 +610,8 @@ async function start() {
   // iOS Safari would zoom the whole page on a pinch outside the map; the app has its own zoom.
   for (const ev of ['gesturestart', 'gesturechange']) document.addEventListener(ev, e => { if (prefs.touch) e.preventDefault(); }, { passive: false });
   await loadColormaps(); main = new Display('main'); wire(main); mainSlot.append(main.el);
-  for (let i = 0; i < 4; i++) { const d = new Display(`side${i}`); d.interactive = false; d.legendMode = 'products'; wire(d); const s = h('div', { class: 'slot side', title: 'Click to swap into the main pane' }); s.append(d.el); s.onclick = () => { const cur = sides[i]; swap(cur); }; sideEl.append(s); sides.push(d); }
+  for (let i = 0; i < 4; i++) { const d = new Display(`side${i}`); d.interactive = false; d.legendMode = 'products'; wire(d); const s = h('div', { class: 'slot side', title: 'Click to swap into the main pane' }); s.append(d.el); s.onclick = () => { const cur = sides[i]; swap(cur); if (work.classList.contains('dopen')) setTimeout(() => drawer(false), 350); }; sideEl.append(s); sides.push(d); }
+  sideEl.prepend(drawerHead); mainCol.append(drawerBtn); work.append(drawerScrim); drawerMode();
   if (home) { radar = home.radar; if (home.startup) main.setScale(homeScale()!); }
   // My location: start from the stored fix, then refresh it quietly (moving there only if there was none).
   if (prefs.geoHome) { const had = !!myLoc(); if (had && (home?.startup ?? true)) main.setScale(homeScale()!); void refreshLocation(!had, had); }

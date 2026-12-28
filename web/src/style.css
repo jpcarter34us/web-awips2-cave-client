@@ -94,3 +94,15 @@ button,select,input,textarea{font:inherit;color:inherit}:focus-visible{outline:2
 .edexpick{cursor:pointer}.edexpick:hover .host{text-decoration:underline}.edexsw{color:var(--dim)}
 .edexlist{display:flex;flex-direction:column;gap:6px}.edexrow{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px;background:var(--bg2);border:1px solid var(--line)}.edexrow.on{border-color:var(--hl)}
 .edexst{display:block;font-size:11px;color:var(--dim)}.edexst.ok{color:#5fd068}.edexst.bad{color:#ff7b6b}.edexcustom{display:flex;gap:6px;align-items:center}.edexcustom input{flex:1;font-family:var(--mono)}
+
+/* Side pane drawer (mobile layout, preference on): the panes slide out over the map */
+.drawerhead,.drawerbtn,.drawerscrim{display:none}
+.work.drawer{grid-template-columns:1fr;position:relative}
+.work.drawer .sides{display:grid!important;position:absolute;left:0;top:0;bottom:0;z-index:30;width:min(78vw,320px);grid-template-rows:auto;grid-auto-rows:1fr;background:var(--bg);border-right:1px solid #5b5f66;box-shadow:6px 0 24px #000a;transform:translateX(-105%);visibility:hidden;transition:transform .22s ease,visibility 0s linear .22s}
+.work.drawer.dopen .sides{transform:none;visibility:visible;transition:transform .22s ease}
+.work.drawer .drawerhead{display:flex;align-items:center;gap:8px;padding:6px 8px;background:var(--bg3);border-bottom:1px solid var(--line)}.drawerhead .hint{flex:1;font-size:11px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.drawerhide{flex:none;padding:6px 10px}
+.work.drawer .drawerbtn{display:flex;flex-direction:column;align-items:center;gap:2px;position:absolute;left:0;top:42%;z-index:6;padding:10px 5px;border-radius:0 6px 6px 0;border:1px solid #5b5f66;border-left:0;background:#1d2127e6;font-size:12px;touch-action:manipulation}
+.drawerbtn .dlabel{writing-mode:vertical-rl;transform:rotate(180deg);font-size:11px;letter-spacing:.04em;color:var(--dim)}
+.work.drawer.dopen .drawerbtn{visibility:hidden}
+.work.drawer.dopen .drawerscrim{display:block;position:absolute;inset:0;z-index:29;background:#0007}
+@media (prefers-reduced-motion:reduce){.work.drawer .sides,.work.drawer.dopen .sides{transition:none}}
