@@ -13,16 +13,26 @@ sys.path.insert(0, str(HERE))
 
 
 def hazards():
+    """Keep each EDEX server's active hazards in cache/warnings[-tag].json: the default always, others while used."""
     import derive, edex
-    out = HERE / "cache" / "warnings.json"
-    out.parent.mkdir(exist_ok=True)
+    cache = HERE / "cache"
+    cache.mkdir(exist_ok=True)
     while True:
-        try:
-            derive.refresh_warnings(lambda: save(derive, out))
-            save(derive, out)
-        except Exception as e:
-            edex.reset()
-            print("hazard refresh failed:", str(e)[:120], flush=True)
+        hosts = [edex.DEFAULT]
+        for f in (cache / "active").glob("*.host") if (cache / "active").exists() else []:
+            if time.time() - f.stat().st_mtime < 1800:   # a browser used it in the last 30 minutes
+                hosts.append(f.read_text().strip())
+            else:
+                f.unlink(missing_ok=True)
+        for h in dict.fromkeys(hosts):
+            with edex.using(h):
+                out = cache / f"warnings{edex.tag()}.json"
+                try:
+                    derive.refresh_warnings(lambda: save(derive, out))
+                    save(derive, out)
+                except Exception as e:
+                    edex.reset()
+                    print(f"hazard refresh failed ({h}):", str(e)[:120], flush=True)
         time.sleep(60)
 
 
@@ -34,7 +44,8 @@ def save(derive, out):
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", "8765"))
-    (HERE / "cache" / "warnings.json").unlink(missing_ok=True)
+    for f in (HERE / "cache").glob("warnings*.json"):
+        f.unlink(missing_ok=True)
     p = mp.get_context("spawn").Process(target=hazards, daemon=True)
     p.start()
     # Bound to this machine only: the gateway has no authentication.

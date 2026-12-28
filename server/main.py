@@ -2,7 +2,7 @@
 
 Read-only by design: nothing here can write to EDEX or send a product.
 """
-import hashlib, json, math, os, struct, time
+import hashlib, json, math, os, struct, time, urllib.parse
 from pathlib import Path
 import numpy as np
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -17,6 +17,7 @@ import xsect
 import noaa
 import level2
 import textprod
+import config as conf
 from concurrent.futures import ThreadPoolExecutor
 from collections import OrderedDict
 import threading
@@ -28,6 +29,54 @@ CACHE.mkdir(exist_ok=True)
 MAX_CACHE = int(os.environ.get("CACHE_MB", "1500")) * 1_000_000
 app = FastAPI(title="Web-AWIPS gateway")
 app.add_middleware(GZipMiddleware, minimum_size=2000, compresslevel=1)
+COOKIE = "webcave_edex"
+_seen = {}
+
+
+def _cookie(headers):
+    for k, v in headers:
+        if k == b"cookie":
+            for part in v.decode("latin-1").split(";"):
+                n, _, val = part.strip().partition("=")
+                if n == COOKIE:
+                    return urllib.parse.unquote(val)
+    return None
+
+
+def mark_active(h):
+    """Tell the hazards process (run.py) a browser is using server h, so it keeps that server's warnings fresh."""
+    if h == edex.DEFAULT or time.time() - _seen.get(h, 0) < 60:
+        return
+    _seen[h] = time.time()
+    d = CACHE / "active"
+    d.mkdir(exist_ok=True)
+    (d / (edex.tag(h).lstrip("-") + ".host")).write_text(h)
+
+
+class EdexChoice:
+    """With several EDEX servers enabled, each request uses the one its browser picked (a cookie)."""
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or not conf.S.multi:
+            return await self.app(scope, receive, send)
+        h = conf.S.resolve(_cookie(scope.get("headers", [])))
+        if h:
+            mark_active(h)
+
+        async def vary(msg):   # browser caches must not hand one server's answer to another
+            if msg["type"] == "http.response.start" and scope.get("path", "").startswith("/api/"):
+                msg.setdefault("headers", []).append((b"vary", b"Cookie"))
+            await send(msg)
+        tok = edex._cur.set(h)
+        try:
+            await self.app(scope, receive, vary)
+        finally:
+            edex._cur.reset(tok)
+
+
+app.add_middleware(EdexChoice)
 
 
 @app.exception_handler(Exception)
@@ -95,6 +144,7 @@ def cache_purge():
 def cached_bin(key, fn):
     """Frames never change once decoded, so they are kept on disk."""
     global _writes
+    key = (edex.host(), key)   # frames from different EDEX servers never share a file
     f = CACHE / (hashlib.sha1(repr(key).encode()).hexdigest() + ".bin")
 
     def load():
@@ -108,7 +158,7 @@ def cached_bin(key, fn):
         return b
     # The short TTL only collapses concurrent duplicate requests.
     b = edex.cache.get(("bin", key), 5, load)
-    edex.cache.d.pop(("bin", key), None)
+    edex.cache.d.pop((edex.host(), ("bin", key)), None)
     _writes += 1
     if _writes % 200 == 0:
         prune()
@@ -154,14 +204,70 @@ def decimate(a, geo, maxdim):
     return b, {**geo, "nx": m2, "ny": n2, "extent": [left, top - n2 * s * dy, left + m2 * s * dx, top]}
 
 
+@app.get("/api/edex/servers")
+def edex_servers():
+    """The EDEX servers browsers may pick from (only when enable_multiple_edex_endpoints is on) and the one in use."""
+    S, h = conf.S, edex.host()
+    if not S.multi:
+        return {"multi": False, "custom": False, "current": {"id": "default", "label": S.get("edex_label", h), "host": h}, "servers": []}
+    return {"multi": True, "custom": S.custom, "current": S.describe(h), "servers": S.servers}
+
+
+def _probe(h):
+    t = time.time()
+    with edex.using(h):
+        try:
+            n = list(edex.dal().getSupportedDatatypes())   # not cached: the time is the server's real answer time
+            return {"ok": True, "ms": int((time.time() - t) * 1000), "types": len(n)}
+        except Exception as e:
+            return {"ok": False, "error": str(e)[:160]}
+
+
+@app.get("/api/edex/probe")
+def edex_probe(id: str):
+    """Is a listed (or, if allowed, typed) server answering? Waits at most 8 s."""
+    h = conf.S.resolve(id) or (edex.DEFAULT if id == "default" else None)
+    if not conf.S.multi or not h:
+        raise KeyError("not one of this gateway's EDEX servers")
+    ex = ThreadPoolExecutor(1)
+    try:
+        return ex.submit(_probe, h).result(timeout=8)
+    except TimeoutError:
+        return {"ok": False, "error": "no answer within 8 s"}
+    finally:
+        ex.shutdown(wait=False)
+
+
+@app.post("/api/edex/select")
+def edex_select(id: str):
+    """Pick this browser's EDEX server (a cookie the middleware reads); "default" goes back to the gateway's own."""
+    S = conf.S
+    if not S.multi:
+        raise PermissionError("this gateway uses one EDEX server (enable_multiple_edex_endpoints=no)")
+    h = edex.DEFAULT if id == "default" else S.resolve(id)
+    if not h:
+        raise KeyError("not one of this gateway's EDEX servers" + ("" if S.custom else " (typing a host is turned off)"))
+    r = JSONResponse({"ok": True, "current": S.describe(h)})
+    if id == "default":
+        r.delete_cookie(COOKIE, path="/")
+    else:
+        r.set_cookie(COOKIE, urllib.parse.quote(id, safe=""), max_age=400 * 86400, path="/", samesite="lax", httponly=True)
+    return r
+
+
+def _label():
+    h = edex.host()
+    return conf.S.describe(h)["label"] if conf.S.multi else conf.S.get("edex_label", h)
+
+
 @app.get("/api/status")
 def status():
     t = time.time()
     try:
         n = edex.cache.get("types", 60, lambda: list(edex.dal().getSupportedDatatypes()))
-        return {"ok": True, "host": edex.HOST, "types": [str(x) for x in n], "ms": int((time.time() - t) * 1000), "now": int(time.time() * 1000)}
+        return {"ok": True, "host": edex.host(), "label": _label(), "multi": conf.S.multi, "types": [str(x) for x in n], "ms": int((time.time() - t) * 1000), "now": int(time.time() * 1000)}
     except Exception as e:
-        return {"ok": False, "host": edex.HOST, "error": str(e)[:200], "now": int(time.time() * 1000)}
+        return {"ok": False, "host": edex.host(), "label": _label(), "multi": conf.S.multi, "error": str(e)[:200], "now": int(time.time() * 1000)}
 
 
 # ---------------------------------------------------------------- grids
@@ -195,7 +301,7 @@ def grid_data(model: str, param: str, level: str, ref: int, fcst: int, maxdim: i
             raise KeyError("EDEX returned no grid")
         a, geo = decimate(gs[0].getRawData(), edex.grid_geometry(gs[0]), maxdim)
         return quantize(a, {"kind": "grid", "unit": str(gs[0].getUnit()), **geo})
-    return cached_bin(("grid", edex.HOST, model, param, level, ref, fcst, maxdim), go)
+    return cached_bin(("grid", edex.host(), model, param, level, ref, fcst, maxdim), go)
 
 
 # Precipitation type. Model PTyp (AWIPS, from the CRAIN/CSNOW/CICEP/CFRZR flags) and the MRMS surface
@@ -254,7 +360,7 @@ def grid_ptype(model: str, ref: int, fcst: int = 0, shade: int = 1, maxdim: int 
         o, geo = decimate(out, edex.grid_geometry(g), maxdim)
         b = quantize(o, {"kind": "grid", "unit": "", "shaded": shaded, **geo})
         return b
-    return cached_bin(("ptype", 1, edex.HOST, model, ref, fcst, shade, maxdim), go)
+    return cached_bin(("ptype", 1, edex.host(), model, ref, fcst, shade, maxdim), go)
 
 
 # ---------------------------------------------------------------- satellite
@@ -282,7 +388,7 @@ def sat_data(sector: str, param: str, ref: int, maxdim: int = Query(2500, le=400
             raise KeyError("EDEX returned no image")
         a, geo = decimate(gs[0].getRawData(), edex.grid_geometry(gs[0]), maxdim)
         return quantize(a, {"kind": "sat", "unit": str(gs[0].getUnit()), **geo})
-    return cached_bin(("sat", edex.HOST, sector, param, ref, maxdim), go)
+    return cached_bin(("sat", edex.host(), sector, param, ref, maxdim), go)
 
 
 @app.get("/api/sat/rgb/times")
@@ -300,7 +406,7 @@ def sat_rgb_data(sector: str, ref: int, rgb_name: str = Query(..., alias="rgb"),
     def go():
         a, geo = rgb.composite(sector, rgb_name, ref, maxdim)
         return pack({"kind": "rgb", **geo}, a)
-    return cached_bin(("rgb", 1, edex.HOST, sector, rgb_name, ref, maxdim), go)
+    return cached_bin(("rgb", 1, edex.host(), sector, rgb_name, ref, maxdim), go)
 
 
 # ---------------------------------------------------------------- radar
@@ -337,7 +443,7 @@ def radar_data(icao: str, code: int, tilt: float, ref: int):
         if not recs:
             raise KeyError("EDEX returned no radar record")
         return derive.pack_radar(recs[0], icao, code, pack)
-    return cached_bin(("radar4", edex.HOST, icao, code, tilt, ref), go)
+    return cached_bin(("radar4", edex.host(), icao, code, tilt, ref), go)
 
 
 # ---------------------------------------------------------------- 3D radar (RADAR3D=1 only)
@@ -460,7 +566,7 @@ def r3d_volume(sites: str, t: int, field: str = "REF", lat: float = Query(..., g
         f = level2.FIELDS[field]
         return pack({"kind": "vol", "field": field, "name": f["name"], "unit": f["unit"], "lo": f["lo"], "step": f["step"],
                      "lat": lat, "lon": lon, "km": km, "n": n, "nz": nz, "ztop": ztop, "radars": used}, q)
-    key = ("r3d", 2, edex.HOST, tuple(ids), t, field, lat, lon, km, n, nz, ztop)   # 2: velocity dealiased
+    key = ("r3d", 2, edex.host(), tuple(ids), t, field, lat, lon, km, n, nz, ztop)   # 2: velocity dealiased
     if time.time() * 1000 - t > 30 * 60e3:
         return cached_bin(key, go)
     # Scans in progress: a new grid each time more chunks arrive.
@@ -491,7 +597,7 @@ def _recent_grid(key, go, ttl=120, keep=16):
 def r3d_terrain(lat: float = Query(..., ge=-90, le=90), lon: float = Query(..., ge=-180, le=180), km: int = Query(240, ge=40, le=800), n: int = Query(256, ge=32, le=512)):
     _r3d()
     lat, lon = round(lat, 3), round(lon, 3)
-    return cached_bin(("r3dterr", 1, edex.HOST, lat, lon, km, n), lambda: pack({"kind": "terrain", "lat": lat, "lon": lon, "km": km, "n": n}, level2.terrain(lat, lon, km, n)))
+    return cached_bin(("r3dterr", 1, edex.host(), lat, lon, km, n), lambda: pack({"kind": "terrain", "lat": lat, "lon": lon, "km": km, "n": n}, level2.terrain(lat, lon, km, n)))
 
 
 @app.get("/api/r3d/ptype")
@@ -517,7 +623,7 @@ def r3d_ptype(model: str, t: int, lat: float = Query(..., ge=-90, le=90), lon: f
         glon, glat = (np.asarray(x, "f8") for x in g.getLatLonCoords())
         q = np.nan_to_num(level2.resample(a, glon, glat, lat, lon, km, n), nan=0).astype(np.uint8)
         return pack({"kind": "ptype", "model": model, "ref": ref, "fcst": fcst, "shaded": shaded, "n": n}, q)
-    return cached_bin(("r3dpt", 1, edex.HOST, model, t, lat, lon, km, n), go)
+    return cached_bin(("r3dpt", 1, edex.host(), model, t, lat, lon, km, n), go)
 
 
 # ---------------------------------------------------------------- points
@@ -553,8 +659,9 @@ def obs(t: int):
 @app.get("/api/warnings")
 def warnings():
     # Written by the hazards process in run.py; partial until complete is true.
-    f = CACHE / "warnings.json"
+    f = CACHE / f"warnings{edex.tag()}.json"
     if not f.exists():
+        mark_active(edex.host())
         return {"complete": False, "items": []}
     w = json.loads(f.read_text())
     n = time.time() * 1000
@@ -593,7 +700,7 @@ def raob(station: str, ref: int):
 def cloud_tile(lat: float, lon: float, valid: int):
     """Model T/height profiles for a 2-degree tile, for IR cloud-top heights (see derive.cloud_tile)."""
     la, lo, v = math.floor(lat / 2) * 2, math.floor(lon / 2) * 2, round(valid / 3600e3) * 3600000
-    return edex.cache.get(("ct", edex.HOST, la, lo, v), 1800, lambda: derive.cloud_tile(la, lo, v))
+    return edex.cache.get(("ct", edex.host(), la, lo, v), 1800, lambda: derive.cloud_tile(la, lo, v))
 
 
 @app.get("/api/modelsounding")
@@ -639,7 +746,7 @@ def text_nws_offices(type: str):
 def cross_section_sfc(model: str, lat1: float, lon1: float, lat2: float, lon2: float, ref: int, fcst: int = 0):
     """A surface analysis (RTMA) sampled along the line: temperature, dewpoint, wind, gust, RH, visibility, sky, pressure."""
     a = [round(x, 2) for x in (lat1, lon1, lat2, lon2)]
-    key = ("xsfc1", edex.HOST, model, *a, ref, fcst)
+    key = ("xsfc1", edex.host(), model, *a, ref, fcst)
     go = lambda: xsect.build_sfc(model, *a, ref, fcst, pack)
     if time.time() * 1000 - ref > 3 * 3600e3:
         return cached_bin(key, go)
@@ -649,7 +756,7 @@ def cross_section_sfc(model: str, lat1: float, lon1: float, lat2: float, lon2: f
 @app.get("/api/xsect")
 def cross_section(model: str, lat1: float, lon1: float, lat2: float, lon2: float, ref: int, fcst: int):
     a = [round(x, 2) for x in (lat1, lon1, lat2, lon2)]
-    key = ("xs1", edex.HOST, model, *a, ref, fcst)
+    key = ("xs1", edex.host(), model, *a, ref, fcst)
     go = lambda: xsect.build(model, *a, ref, fcst, pack)
     if time.time() * 1000 - ref > 5 * 3600e3:
         return cached_bin(key, go)

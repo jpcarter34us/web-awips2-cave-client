@@ -125,7 +125,11 @@ def obs(t):
 WP = ("phensig", "act", "etn", "issuetime", "starttime", "endtime", "xxxid", "vtecstr", "ugczones")
 
 
-_wrec, _wtime = {}, {}   # DataTime string -> records / fetch time
+_W = {}   # EDEX host -> {"rec": DataTime string -> records, "time": -> fetch time, "complete": bool}
+
+
+def _ws():
+    return _W.setdefault(edex.host(), {"rec": {}, "time": {}, "complete": False})
 
 
 def _pack_rings(g):
@@ -162,6 +166,8 @@ def _fetch_warn(ts):
 
 
 def refresh_warnings(progress=lambda: None):
+    st = _ws()
+    _wrec, _wtime = st["rec"], st["time"]
     n = now()
     ts = edex.dal().getAvailableTimes(edex.request("warning", params=("phensig",)), False)
     pick = {str(t): t for t in ts if int(t.getValidPeriod().getEndInMillis()) > n - 600000}
@@ -175,20 +181,18 @@ def refresh_warnings(progress=lambda: None):
         for got in ex.map(_fetch_warn, [need[i:i + 30] for i in range(0, len(need), 30)]):
             _wrec.update(got)
             _wtime.update({k: n for k in got})
-            if not _wstate["complete"]:
+            if not st["complete"]:
                 progress()
     for k in [k for k in _wrec if k not in pick]:
         del _wrec[k]
-    _wstate["complete"] = True
-
-
-_wstate = {"complete": False}
+    st["complete"] = True
 
 
 def warnings():
     n = now()
     best = {}
-    for rec in (r for v in list(_wrec.values()) for r in v):
+    st = _ws()
+    for rec in (r for v in list(st["rec"].values()) for r in v):
         k = (rec["office"], rec["phensig"], rec["etn"])
         best.setdefault(k, []).append(rec)
     out = []
@@ -200,7 +204,7 @@ def warnings():
         newest = max(r["issue"] for r in rs)
         out += [{**r, "rings": json.loads(r["rings"])} for r in last.values() if r["issue"] == newest and r["phensig"] and r["act"] not in ("CAN", "EXP", "UPG")
                 and r["end"] > n and r["rings"]]
-    return {"complete": _wstate["complete"], "items": out}
+    return {"complete": st["complete"], "items": out}
 
 
 def warning_text(ref, office, etn, phensig):

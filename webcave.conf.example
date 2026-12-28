@@ -1,0 +1,19 @@
+# Web CAVE gateway settings. Copy to webcave.conf (kept out of git) and edit, or point WEBCAVE_CONF at
+# another file. An environment variable named like a key in upper case overrides it (e.g. EDEX_HOST).
+
+# The EDEX server everyone uses, and its name in the client.
+edex_host=edex-cloud.unidata.ucar.edu
+edex_label=Unidata EDEX (cloud)
+
+# Let each user pick an EDEX server from the list below in the web client (status bar, or CAVE -> EDEX Server...).
+# no (default): everything uses edex_host and the client shows no server picker.
+enable_multiple_edex_endpoints=no
+
+# Servers offered when enabled, as edex_server.<id>=<name>|<host>[:port] (port defaults to 9581).
+# The edex_host above is always first. Docker: EDEX_SERVERS="Name|host; Name 2|host2:9581".
+#edex_server.local=Local EDEX|localhost
+#edex_server.office=Office EDEX|edex.example.org:9581
+
+# Also let users type any host:port in the client. The gateway then connects wherever a user asks,
+# so leave this off unless every user of the gateway is trusted.
+allow_custom_edex=no

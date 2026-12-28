@@ -8,6 +8,12 @@ services:
       - "${WEB_CAVE_BIND:-127.0.0.1}:${WEB_CAVE_PORT:-8765}:8765"
     environment:
       EDEX_HOST: ${EDEX_HOST:-edex-cloud.unidata.ucar.edu}
+      EDEX_LABEL: ${EDEX_LABEL:-}
+      # Several EDEX servers users can switch between in the client (off unless set to yes), listed as
+      # EDEX_SERVERS="Name|host; Name 2|host2:9581". ALLOW_CUSTOM_EDEX=yes also lets users type any host.
+      ENABLE_MULTIPLE_EDEX_ENDPOINTS: ${ENABLE_MULTIPLE_EDEX_ENDPOINTS:-no}
+      EDEX_SERVERS: ${EDEX_SERVERS:-}
+      ALLOW_CUSTOM_EDEX: ${ALLOW_CUSTOM_EDEX:-no}
       WORKERS: ${WORKERS:-4}
       CACHE_MB: ${CACHE_MB:-1500}
       # 3D Radar perspective: 1 turns it on. It downloads NEXRAD Level II volumes from NSF Unidata's

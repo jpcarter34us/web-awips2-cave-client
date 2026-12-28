@@ -4,15 +4,63 @@ ThriftClient keeps one HTTP connection, so every worker thread owns its own
 client. Slow metadata calls go through a small TTL cache with per-key locks, so
 several panes asking for the same thing cause only one EDEX request.
 """
-import gzip, http.client, os, re, threading, time, datetime as dt
+import contextlib, contextvars, gzip, hashlib, http.client, os, re, threading, time, datetime as dt
+from concurrent.futures import ThreadPoolExecutor
 from awips import ThriftClient
 from awips.dataaccess import ThriftClientRouter
 from dynamicserialize.dstypes.com.raytheon.uf.common.dataaccess.impl import DefaultDataRequest
 from dynamicserialize.dstypes.com.raytheon.uf.common.dataplugin.level import Level
 from dynamicserialize.dstypes.com.raytheon.uf.common.time import TimeRange
 
-HOST = os.environ.get("EDEX_HOST", "edex-cloud.unidata.ucar.edu")
+import config
+
+# The EDEX server for the current request: the gateway default, or the one a browser picked when
+# several are enabled (set per request by main.py's middleware; worker threads inherit it, below).
+DEFAULT = config.S.default_host
+_cur = contextvars.ContextVar("edex_host", default=None)
 _local = threading.local()
+
+
+def host():
+    return _cur.get() or DEFAULT
+
+
+def __getattr__(name):
+    if name == "HOST":   # edex.HOST still reads as the current request's server
+        return host()
+    raise AttributeError(name)
+
+
+@contextlib.contextmanager
+def using(h):
+    """Run a block against EDEX server h (None: the default)."""
+    tok = _cur.set(h)
+    try:
+        yield
+    finally:
+        _cur.reset(tok)
+
+
+def tag(h=None):
+    """A short file-name-safe tag for a server: empty for the default, so single-server files keep their names."""
+    h = h or host()
+    return "" if h == DEFAULT else "-" + hashlib.sha1(h.encode()).hexdigest()[:10]
+
+
+def _addr(h):
+    """python-awips takes "host" (port 9581) or "host:port/services" for another port."""
+    return f"{h}/services" if ":" in h else h
+
+
+# Threads started for one request work for that request's server: pass the caller's context along.
+_submit = ThreadPoolExecutor.submit
+
+
+def _submit_ctx(self, fn, /, *args, **kwargs):
+    return _submit(self, contextvars.copy_context().run, fn, *args, **kwargs)
+
+
+ThreadPoolExecutor.submit = _submit_ctx
 
 
 def _send(self, request, uri="/thrift"):
@@ -44,24 +92,33 @@ def _send(self, request, uri="/thrift"):
 ThriftClient.ThriftClient.sendRequest = _send
 
 
+def _conns():
+    if not hasattr(_local, "c"):
+        _local.c = {}
+    return _local.c
+
+
 def dal():
-    if not hasattr(_local, "router"):
-        _local.router = ThriftClientRouter.ThriftClientRouter(HOST)
-        _local.router.setLazyLoadGridLatLon(True)
-    return _local.router
+    c, h = _conns(), host()
+    if ("router", h) not in c:
+        r = ThriftClientRouter.ThriftClientRouter(_addr(h))
+        r.setLazyLoadGridLatLon(True)
+        c[("router", h)] = r
+    return c[("router", h)]
 
 
 def thrift():
-    if not hasattr(_local, "client"):
-        _local.client = ThriftClient.ThriftClient(HOST)
-    return _local.client
+    c, h = _conns(), host()
+    if ("client", h) not in c:
+        c[("client", h)] = ThriftClient.ThriftClient(_addr(h))
+    return c[("client", h)]
 
 
 def reset():
-    """Drop this thread's connections, so a dead socket is not reused."""
+    """Drop this thread's connections to the current server, so a dead socket is not reused."""
+    c, h = _conns(), host()
     for a in ("router", "client"):
-        if hasattr(_local, a):
-            delattr(_local, a)
+        c.pop((a, h), None)
 
 
 class Cache:
@@ -69,6 +126,7 @@ class Cache:
         self.d, self.locks, self.g = {}, {}, threading.Lock()
 
     def get(self, key, ttl, fn):
+        key = (host(), key)   # every entry belongs to one EDEX server
         with self.g:
             lock = self.locks.setdefault(key, threading.Lock())
         with lock:

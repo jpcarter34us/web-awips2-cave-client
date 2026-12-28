@@ -8,6 +8,7 @@ import { SND_MODELS, openSounding, soundingFollow } from './sounding.ts';
 import { openWarnGen } from './warngen.ts';
 import { CrossSection, RX_PRODS, XS_MODELS } from './xsect.ts';
 import { openTextProducts } from './textpane.ts';
+import { openEdexPicker } from './edexpick.ts';
 import { StormTracks, WIDTHS } from './storms.ts';
 import { compass, heading } from './stormcalc.ts';
 import { LocationMark, SITE_LAYERS, SiteLayer, type SiteKind, type SiteLite } from './sites.ts';
@@ -278,7 +279,7 @@ function menus(): [string, () => Item[]][] {
   if (perspective === 'r3d' && r3d) return r3d.menus(() => [perspectiveItem(), { label: 'Preferences...', run: () => void preferences() }, null, { label: 'Keyboard, mouse and touch...', run: help }, { label: 'About...', run: about }]);
   const scale = (s: Scale): Item => ({ label: s.name, on: () => main.scale.name === s.name, run: () => main.setScale(s) });
   return [
-    ['CAVE', () => [perspectiveItem(), { label: 'Preferences...', run: () => void preferences() }, { label: 'Product Browser...', run: volumeBrowser }, { label: 'Side panes', on: () => !work.classList.contains('nosides'), run: () => { work.classList.toggle('nosides'); } }, null, { label: 'Keyboard, mouse and touch...', run: help }, { label: 'About...', run: about }]],
+    ['CAVE', () => [perspectiveItem(), { label: 'Preferences...', run: () => void preferences() }, { label: 'Product Browser...', run: volumeBrowser }, ...(edexMulti ? [{ label: 'EDEX Server...', run: () => void openEdexPicker() }] : []), { label: 'Side panes', on: () => !work.classList.contains('nosides'), run: () => { work.classList.toggle('nosides'); } }, null, { label: 'Keyboard, mouse and touch...', run: help }, { label: 'About...', run: about }]],
     ['File', () => [{ label: 'New Map (clear)', run: () => { main.clear(); main.setPanels(1); } }, { label: 'Clear All Panes', run: clearAll }, { label: 'Reload All Products', run: () => void reloadAll() }, null,
       { label: 'Procedures...', run: procedures }, { label: 'Restore Last Session', off: !localStorage.getItem('session'), run: () => void restoreSession() }, { label: 'Restore Last Session at Startup', on: () => localStorage.getItem('restoreAtStart') === '1', run: () => localStorage.setItem('restoreAtStart', localStorage.getItem('restoreAtStart') === '1' ? '0' : '1') }, null,
       { label: 'Cache...', run: () => void cacheDialog() }, { label: 'Reset CAVE...', run: resetAll }, null, { label: 'Export Image (PNG)', run: exportPng }]],
@@ -333,7 +334,11 @@ function drawUi() {
   const [a, b] = main.progress(); sLoad.textContent = b && a < b ? `Loading ${a}/${b} frames` : net.busy ? `Loading (${net.busy})` : 'Load log'; sLoad.classList.toggle('idle', !(b && a < b) && !net.busy); activityTick();
 }
 setInterval(() => { const d = new Date(); sClock.textContent = `${d.toISOString().slice(11, 19)}Z ${zlabel(+d).slice(-9)}`; ui(); }, 1000);
-async function ping() { try { const s = await json<{ ok: boolean; host: string; error?: string }>('status'); sConn.replaceChildren(h('i', { class: `dot ${s.ok ? 'ok' : 'bad'}` }), h('span', { class: s.ok ? 'host' : '' }, s.ok ? s.host : `EDEX unreachable: ${s.host}`)); sConn.title = s.error ?? (s.ok ? `Connected to ${s.host}` : ''); return s.ok; } catch { sConn.replaceChildren(h('i', { class: 'dot bad' }), 'Gateway not running'); return false; } }
+/** Several EDEX servers to pick from (enable_multiple_edex_endpoints=yes on the gateway). */
+let edexMulti = false;
+async function ping() { try { const s = await json<{ ok: boolean; host: string; label?: string; multi?: boolean; error?: string }>('status'); edexMulti = !!s.multi; const name = s.label && s.label !== s.host ? `${s.label} (${s.host})` : s.host;
+  sConn.replaceChildren(h('i', { class: `dot ${s.ok ? 'ok' : 'bad'}` }), h('span', { class: s.ok ? 'host' : '' }, s.ok ? name : `EDEX unreachable: ${name}`), ...(edexMulti ? [h('span', { class: 'edexsw' }, ' ▾')] : []));
+  sConn.title = (s.error ?? (s.ok ? `Connected to ${name}` : '')) + (edexMulti ? '\nClick to pick another EDEX server' : ''); sConn.classList.toggle('edexpick', edexMulti); sConn.onclick = edexMulti ? () => void openEdexPicker() : null; return s.ok; } catch { sConn.replaceChildren(h('i', { class: 'dot bad' }), 'Gateway not running'); return false; } }
 // ------------------------------------------------------------ panes
 function wire(d: Display) {
   d.onChange = () => { if (d === main) ui(); }; d.onStatus = t => { if (d === main) toast(t); }; d.onHover = ll => { if (d === main) sLL.textContent = ll && Number.isFinite(ll[0]) ? `${Math.abs(ll[1]).toFixed(3)}${ll[1] < 0 ? 'S' : 'N'} ${Math.abs(ll[0]).toFixed(3)}${ll[0] < 0 ? 'W' : 'E'}` : ''; };
@@ -600,7 +605,8 @@ async function start() {
   try { features = { ...features, ...await json<typeof features>('config') }; } catch { /* older gateway */ }
   if (features.radar3d && localStorage.getItem('perspective') === 'r3d') void setPerspective('r3d');
   const get = async () => { try { [sites, models] = await Promise.all([json<Site[]>('radar/sites'), json<string[]>('grid/models')]); buildBars(); r3d?.fillSites(); for (const sec of ['PRREGI', 'AKREGI', 'Arctic', 'Antarctic', 'ECONUS', 'EMESO-1', 'EFD']) satHas(sec, ''); } catch { setTimeout(() => void get(), 5000); } }; void get();
-  if (localStorage.getItem('restoreAtStart') === '1' && localStorage.getItem('session')) await restoreSession();
+  const switched = sessionStorage.getItem('edexSwitched') === '1'; sessionStorage.removeItem('edexSwitched');
+  if ((localStorage.getItem('restoreAtStart') === '1' || switched) && localStorage.getItem('session')) await restoreSession();
   setInterval(saveSession, 15000); addEventListener('pagehide', saveSession);
   setInterval(() => xs?.refresh(), 300000);
   setInterval(() => { for (const d of [main, ...sides]) if (d.res.some(r => r.kind !== 'map')) void d.refreshAll(); }, 60000);

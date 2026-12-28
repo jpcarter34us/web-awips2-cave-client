@@ -272,6 +272,30 @@ menu gains **View in 3D Radar**, which opens the nearest radar centred on the cl
 - **Phones and tablets**: smaller grids (Low quality, 160 km box, 4 frames) and a lighter render by default, with the
   settings panel closed. One finger orbits, two pinch and pan, and with Sample on a tap samples that point.
 
+### Several EDEX servers
+
+By default the gateway uses one EDEX server (`edex_host`, Unidata's cloud server unless changed) and the client
+shows no choice. To let users switch, copy `webcave.conf.example` to `webcave.conf` (it stays out of git), set
+`enable_multiple_edex_endpoints=yes` and list the servers:
+
+```
+edex_host=edex-cloud.unidata.ucar.edu
+edex_label=Unidata EDEX (cloud)
+enable_multiple_edex_endpoints=yes
+edex_server.local=Local EDEX|localhost
+edex_server.office=Office EDEX|edex.example.org:9581
+```
+
+Restart the gateway. The status bar then names the server in use with a ▾; click it (or CAVE → EDEX Server...) to
+see each server's state (answering and how fast, or the error) and **Connect** to another. The choice is per
+browser (a cookie) and switching reloads the page and restores your panes from the new server. Caches, frames
+and the active-hazards list are kept apart per server, and the hazards process keeps a server's warnings fresh
+while someone used it in the last 30 minutes. Users can only pick listed servers; `allow_custom_edex=yes` adds a
+box to type any host:port, which lets anyone using the gateway make it connect anywhere, so leave it off unless
+every user is trusted. Every key can also be set as an environment variable in upper case (Docker:
+`ENABLE_MULTIPLE_EDEX_ENDPOINTS=yes` and `EDEX_SERVERS="Name|host; Name 2|host2:9581"`, see `compose.yaml`), and
+`WEBCAVE_CONF` points at another file.
+
 ### Data sources
 
 Everything comes from EDEX except SPC outlooks and mesoscale discussions (spc.noaa.gov and
@@ -303,6 +327,7 @@ source off for everyone.
 | `web/src/storms.ts`, `stormcalc.ts` | Radar storm tracks (STI): drawing, hover and click; paths and places ahead |
 | `web/src/sites.ts` | Clickable RAOB and WSR-88D site layers |
 | `server/textprod.py`, `server/test_textprod.py`, `web/src/textpane.ts`, `textcalc.ts` | Text Products: EDEX text database by AFOS ID, catalog of national products, opt-in NWS API for WFO products; tests |
+| `server/config.py`, `server/test_config.py`, `webcave.conf.example`, `web/src/edexpick.ts` | Settings file and several EDEX servers: per-request server choice, picker; tests |
 | `web/src/warngen.ts` | Practice WarnGen. Text only; nothing can be transmitted |
 | `server/level2.py`, `server/test_level2.py` | 3D Radar: Level II archive, decoder, KDP, velocity dealiasing, 3D gridding, EDEX tilt fallback, terrain; tests |
 | `web/src/radar3d.ts`, `r3dgl.ts`, `r3dcalc.ts`, `r3dworker.ts` | 3D Radar perspective: UI and loop, WebGL ray-marcher, camera and sampling maths, storm tools (tops, VIL, MESH, cell tracking, storm-relative velocity) |
